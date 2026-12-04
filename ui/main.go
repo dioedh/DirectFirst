@@ -1853,6 +1853,10 @@ func switcherLoop() {
 func poolLoop() {
 	fastN := 0
 	for {
+		if _, err := os.Stat(disabledF); err == nil {
+			time.Sleep(30 * time.Second)
+			continue
+		}
 		p0 := loadPools()
 		wait := 120 * time.Second
 		batchN := 4

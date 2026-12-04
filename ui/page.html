@@ -35,7 +35,7 @@ button:disabled{opacity:.45}
 .add{display:flex;flex-direction:column;gap:8px;margin-top:12px}
 .add input{background:#0d1117;border:1px solid var(--line);border-radius:8px;color:var(--tx);padding:9px 10px;font-size:14px;font-family:inherit}
 .add input::placeholder{color:#484f58}
-.nodes{max-height:320px;overflow:auto;margin-top:4px}
+.nodes{max-height:56vh;overflow:auto;margin-top:4px}
 .auto-row{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;padding-top:12px;border-top:1px solid #21262d}
 .auto-row .hrs{display:flex;align-items:center;gap:6px;color:#8b949e;font-size:12px}
 .auto-row .hrs input{width:66px;padding:6px 8px;border-radius:8px;border:1px solid #30363d;background:#0d1117;color:#e6edf3;font-size:13px}
@@ -51,6 +51,32 @@ select{background:#0d1117;border:1px solid var(--line);border-radius:8px;color:v
 .empty{color:var(--dim);font-size:13px;padding:10px 0}
 .toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);background:#21262d;border:1px solid var(--line);color:var(--tx);padding:9px 16px;border-radius:8px;font-size:13px;opacity:0;transition:.2s;pointer-events:none;max-width:88%}
 .toast.show{opacity:1}
+
+/* 主页快捷入口 */
+.entry{display:flex;align-items:center;justify-content:space-between;padding:15px 2px;border-bottom:1px solid #21262d;cursor:pointer}
+.entry:last-child{border-bottom:0}
+.entry .l{display:flex;flex-direction:column;gap:2px}
+.entry .t{font-size:15px}
+.entry .s{font-size:12px;color:var(--dim)}
+.entry .a{color:var(--dim);font-size:18px;padding-left:8px}
+
+/* 总开关 */
+.master{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.master .mt{font-size:15px}
+.master .ms{font-size:12px;color:var(--dim);margin-top:2px}
+.knob{width:64px;height:34px;border-radius:99px;background:#21262d;border:1px solid var(--line);position:relative;transition:.2s;flex:0 0 auto}
+.knob::after{content:"";position:absolute;top:3px;left:3px;width:26px;height:26px;border-radius:50%;background:#8b949e;transition:.2s}
+.knob.on{background:#12331e;border-color:#238636}
+.knob.on::after{left:33px;background:var(--ok)}
+.knob.off{background:#3a1414;border-color:#5a1e1e}
+.knob.off::after{background:var(--bad)}
+.knob.busy{opacity:.5;pointer-events:none}
+
+/* 子页 */
+.page{display:none}
+.page.active{display:block}
+.back{display:flex;align-items:center;gap:8px;margin-bottom:12px;color:var(--dim);font-size:14px;cursor:pointer;padding:2px 0}
+.back .ar{font-size:16px}
 </style>
 </head>
 <body>
@@ -60,61 +86,117 @@ select{background:#0d1117;border:1px solid var(--line);border-radius:8px;color:v
     <div id="badge" class="badge">检测中</div>
   </header>
 
-  <section class="card">
-    <div class="row"><span>当前节点</span><b id="cur">-</b></div>
-    <div class="row"><span>延迟</span><b id="delay">-</b></div>
-    <div class="row"><span>节点总数</span><b id="total">-</b></div>
-    <div class="row"><span>出口测试</span><b id="egress">-</b></div>
-    <div class="btns">
-      <button onclick="testEgress()">测试出口</button>
-      <button onclick="speedtest()">测速</button>
-      <button id="toggleBtn" class="danger" onclick="toggle()">停用</button>
-    </div>
-  </section>
-
-  <section class="card">
-    <h2>订阅 <small id="subHint"></small></h2>
-    <div id="subs"><div class="empty">还没有订阅</div></div>
-    <div class="add">
-      <input id="sname" placeholder="备注（可空）">
-      <input id="surl" placeholder="订阅链接 https://..." autocapitalize=off autocorrect=off spellcheck=false>
-      <button class="primary" onclick="addSub()">添加订阅</button>
-    </div>
-    <div class="btns"><button class="primary" onclick="build()">立即更新订阅</button></div>
-    <div class="auto-row">
-      <label class="sw"><input type="checkbox" id="autoOn" onchange="setAuto()"><span>自动更新订阅</span></label>
-      <div class="hrs">
-        <span>每</span><input id="autoHours" type="number" min="1" max="168" value="6" onchange="setAuto()"><span>小时</span>
+  <!-- ========== 主页 ========== -->
+  <div id="pg-home" class="page active">
+    <section class="card">
+      <div class="master">
+        <div>
+          <div class="mt">模块总开关</div>
+          <div class="ms" id="masterHint">读取中…</div>
+        </div>
+        <div id="knob" class="knob" onclick="toggle()"></div>
       </div>
-    </div>
-    <div class="empty" id="autoHint" style="margin-top:6px"></div>
-  </section>
+    </section>
 
-  <section class="card">
-    <h2>节点 <small id="nodeHint">测速后显示延迟</small></h2>
-    <div id="nodes" class="nodes"><div class="empty">暂无节点</div></div>
-  </section>
+    <section class="card">
+      <div class="row"><span>当前节点</span><b id="cur">-</b></div>
+      <div class="row"><span>延迟</span><b id="delay">-</b></div>
+      <div class="row"><span>节点总数</span><b id="total">-</b></div>
+      <div class="row"><span>出口测试</span><b id="egress">-</b></div>
+      <div class="btns">
+        <button onclick="testEgress()">测试出口</button>
+        <button onclick="speedtest()">测速</button>
+      </div>
+    </section>
 
-  <section class="card">
-    <h2>运行状态 <small id="sysHint"></small></h2>
-    <div id="sys" class="nodes"><div class="empty">读取中</div></div>
-  </section>
+    <section class="card" style="padding:6px 14px">
+      <div class="entry" onclick="go('subs')">
+        <div class="l"><span class="t">订阅管理</span><span class="s" id="enSubs">-</span></div><span class="a">›</span>
+      </div>
+      <div class="entry" onclick="go('nodes')">
+        <div class="l"><span class="t">节点列表</span><span class="s" id="enNodes">-</span></div><span class="a">›</span>
+      </div>
+      <div class="entry" onclick="go('status')">
+        <div class="l"><span class="t">运行状态</span><span class="s" id="enStatus">-</span></div><span class="a">›</span>
+      </div>
+      <div class="entry" onclick="go('conn')">
+        <div class="l"><span class="t">实时连接</span><span class="s" id="enConn">点击查看</span></div><span class="a">›</span>
+      </div>
+    </section>
+  </div>
 
-  <section class="card">
-    <h2>实时连接 <small id="connHint">点击刷新</small></h2>
-    <div class="btns"><button class="primary" onclick="loadConn()">刷新连接</button></div>
-    <div id="conns" class="nodes"><div class="empty">点上方按钮查看当前连接</div></div>
-  </section>
+  <!-- ========== 订阅 ========== -->
+  <div id="pg-subs" class="page">
+    <div class="back" onclick="go('home')"><span class="ar">‹</span> 返回</div>
+    <section class="card">
+      <h2>订阅 <small id="subHint"></small></h2>
+      <div id="subs"><div class="empty">还没有订阅</div></div>
+      <div class="add">
+        <input id="sname" placeholder="备注（可空）">
+        <input id="surl" placeholder="订阅链接 https://..." autocapitalize=off autocorrect=off spellcheck=false>
+        <button class="primary" onclick="addSub()">添加订阅</button>
+      </div>
+      <div class="btns"><button class="primary" onclick="build()">立即更新订阅</button></div>
+      <div class="auto-row">
+        <label class="sw"><input type="checkbox" id="autoOn" onchange="setAuto()"><span>自动更新订阅</span></label>
+        <div class="hrs">
+          <span>每</span><input id="autoHours" type="number" min="1" max="168" value="6" onchange="setAuto()"><span>小时</span>
+        </div>
+      </div>
+      <div class="empty" id="autoHint" style="margin-top:6px"></div>
+    </section>
+  </div>
+
+  <!-- ========== 节点 ========== -->
+  <div id="pg-nodes" class="page">
+    <div class="back" onclick="go('home')"><span class="ar">‹</span> 返回</div>
+    <section class="card">
+      <h2>节点 <small id="nodeHint">测速后显示延迟</small></h2>
+      <div id="nodes" class="nodes"><div class="empty">暂无节点</div></div>
+    </section>
+  </div>
+
+  <!-- ========== 运行状态 ========== -->
+  <div id="pg-status" class="page">
+    <div class="back" onclick="go('home')"><span class="ar">‹</span> 返回</div>
+    <section class="card">
+      <h2>运行状态 <small id="sysHint"></small></h2>
+      <div id="sys" class="nodes"><div class="empty">读取中</div></div>
+    </section>
+  </div>
+
+  <!-- ========== 实时连接 ========== -->
+  <div id="pg-conn" class="page">
+    <div class="back" onclick="go('home')"><span class="ar">‹</span> 返回</div>
+    <section class="card">
+      <h2>实时连接 <small id="connHint">点击刷新</small></h2>
+      <div class="btns"><button class="primary" onclick="loadConn()">刷新连接</button></div>
+      <div id="conns" class="nodes"><div class="empty">点上方按钮查看当前连接</div></div>
+    </section>
+  </div>
 </div>
 <div id="toast" class="toast"></div>
 
 <script>
 let state={running:false,current:"",delay:0,total:0,subs:[],nodes:[]};
 let busy=false;
+let curPage='home';
 
 function toast(t){const e=document.getElementById('toast');e.textContent=t;e.classList.add('show');clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove('show'),2200);}
 function setBadge(on){const b=document.getElementById('badge');b.textContent=on?'运行中':'已停用';b.className='badge '+(on?'on':'off');}
 function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+
+function go(p){
+  curPage=p;
+  document.querySelectorAll('.page').forEach(el=>el.classList.remove('active'));
+  const el=document.getElementById('pg-'+(p==='home'?'home':p));
+  if(el)el.classList.add('active');
+  if(p==='conn')loadConn();
+  if(p==='nodes')renderNodes();
+  if(p==='status')renderSys();
+  if(p==='subs')renderSubs();
+  window.scrollTo(0,0);
+}
 
 async function api(path,opt){
   const r=await fetch(path,opt||{});
@@ -129,10 +211,23 @@ async function load(){
     document.getElementById('cur').textContent=state.current||'-';
     document.getElementById('delay').textContent=state.delay?state.delay+' ms':'-';
     document.getElementById('total').textContent=state.total||0;
-    document.getElementById('toggleBtn').textContent=state.running?'停用':'启用';
-    document.getElementById('toggleBtn').className=state.running?'danger':'primary';
-    renderSubs();renderNodes();renderAuto();renderSys();
+    renderMaster();renderHome();renderSubs();renderNodes();renderAuto();renderSys();
   }catch(e){toast('读取状态失败');}
+}
+
+function renderMaster(){
+  const k=document.getElementById('knob');
+  k.className='knob '+(state.running?'on':'off');
+  document.getElementById('masterHint').textContent=state.running?'已启用：无法直连的流量走代理池':'已停用：所有流量直连，代理规则已撤销';
+}
+
+function renderHome(){
+  const subs=state.subs||[],nodes=state.nodes||[];
+  document.getElementById('enSubs').textContent=(subs.length||0)+' 条订阅'+(state.auto&&state.auto.on?' · 自动更新开':' · 自动更新关');
+  document.getElementById('enNodes').textContent=(nodes.length||0)+' 个节点'+(state.delay?(' · 当前 '+state.delay+'ms'):'');
+  const sys=state.sleep?'休眠中，后台探测已暂停':'正常'+(state.guard&&state.guard.alive?' · 守护在线':'');
+  document.getElementById('enStatus').textContent=sys;
+  document.getElementById('enConn').textContent='点击查看当前出口';
 }
 
 function renderSys(){
@@ -264,11 +359,17 @@ async function speedtest(){
 }
 
 async function toggle(){
+  const k=document.getElementById('knob');
+  if(k.classList.contains('busy'))return;
+  k.classList.add('busy');
+  const to=!state.running;
+  if(!to && !confirm('停用后所有流量直连、代理规则将撤销，网络恢复为本地直连。确定停用？')){k.classList.remove('busy');return;}
   try{
-    await api('/api/toggle',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({on:!state.running})});
-    toast(state.running?'已停用':'已启用');
-    load();
+    await api('/api/toggle',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({on:to})});
+    toast(to?'已启用，代理规则会在 20 秒内自动恢复':'已停用，流量已回到直连');
+    await load();
   }catch(e){toast('操作失败');}
+  k.classList.remove('busy');
 }
 
 async function testEgress(){

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Auto Egress</title>
+<title>DirectFirst</title>
 <style>
 :root{--bg:#0d1117;--card:#161b22;--line:#30363d;--tx:#e6edf3;--dim:#8b949e;--ok:#3fb950;--bad:#f85149;--acc:#2f81f7}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -35,7 +35,7 @@ button:disabled{opacity:.45}
 .add{display:flex;flex-direction:column;gap:8px;margin-top:12px}
 .add input{background:#0d1117;border:1px solid var(--line);border-radius:8px;color:var(--tx);padding:9px 10px;font-size:14px;font-family:inherit}
 .add input::placeholder{color:#484f58}
-.nodes{max-height:320px;overflow:auto;margin-top:4px}
+.nodes{max-height:56vh;overflow:auto;margin-top:4px}
 .auto-row{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;padding-top:12px;border-top:1px solid #21262d}
 .auto-row .hrs{display:flex;align-items:center;gap:6px;color:#8b949e;font-size:12px}
 .auto-row .hrs input{width:66px;padding:6px 8px;border-radius:8px;border:1px solid #30363d;background:#0d1117;color:#e6edf3;font-size:13px}
@@ -51,59 +51,152 @@ select{background:#0d1117;border:1px solid var(--line);border-radius:8px;color:v
 .empty{color:var(--dim);font-size:13px;padding:10px 0}
 .toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);background:#21262d;border:1px solid var(--line);color:var(--tx);padding:9px 16px;border-radius:8px;font-size:13px;opacity:0;transition:.2s;pointer-events:none;max-width:88%}
 .toast.show{opacity:1}
+
+/* 主页快捷入口 */
+.entry{display:flex;align-items:center;justify-content:space-between;padding:15px 2px;border-bottom:1px solid #21262d;cursor:pointer}
+.entry:last-child{border-bottom:0}
+.entry .l{display:flex;flex-direction:column;gap:2px}
+.entry .t{font-size:15px}
+.entry .s{font-size:12px;color:var(--dim)}
+.entry .a{color:var(--dim);font-size:18px;padding-left:8px}
+
+/* 总开关 */
+.master{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.master .mt{font-size:15px}
+.master .ms{font-size:12px;color:var(--dim);margin-top:2px}
+.knob{width:64px;height:34px;border-radius:99px;background:#21262d;border:1px solid var(--line);position:relative;transition:.2s;flex:0 0 auto}
+.knob::after{content:"";position:absolute;top:3px;left:3px;width:26px;height:26px;border-radius:50%;background:#8b949e;transition:.2s}
+.knob.on{background:#12331e;border-color:#238636}
+.knob.on::after{left:33px;background:var(--ok)}
+.knob.off{background:#3a1414;border-color:#5a1e1e}
+.knob.off::after{background:var(--bad)}
+.knob.busy{opacity:.5;pointer-events:none}
+
+/* 子页 */
+.page{display:none}
+.page.active{display:block}
+.back{display:flex;align-items:center;gap:8px;margin-bottom:12px;color:var(--dim);font-size:14px;cursor:pointer;padding:2px 0}
+.back .ar{font-size:16px}
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
-    <h1>Auto Egress</h1>
+    <h1>DirectFirst</h1>
     <div id="badge" class="badge">检测中</div>
   </header>
 
-  <section class="card">
-    <div class="row"><span>当前节点</span><b id="cur">-</b></div>
-    <div class="row"><span>延迟</span><b id="delay">-</b></div>
-    <div class="row"><span>节点总数</span><b id="total">-</b></div>
-    <div class="row"><span>出口测试</span><b id="egress">-</b></div>
-    <div class="btns">
-      <button onclick="testEgress()">测试出口</button>
-      <button onclick="speedtest()">测速</button>
-      <button id="toggleBtn" class="danger" onclick="toggle()">停用</button>
-    </div>
-  </section>
-
-  <section class="card">
-    <h2>订阅 <small id="subHint"></small></h2>
-    <div id="subs"><div class="empty">还没有订阅</div></div>
-    <div class="add">
-      <input id="sname" placeholder="备注（可空）">
-      <input id="surl" placeholder="订阅链接 https://..." autocapitalize=off autocorrect=off spellcheck=false>
-      <button class="primary" onclick="addSub()">添加订阅</button>
-    </div>
-    <div class="btns"><button class="primary" onclick="build()">立即更新订阅</button></div>
-    <div class="auto-row">
-      <label class="sw"><input type="checkbox" id="autoOn" onchange="setAuto()"><span>自动更新订阅</span></label>
-      <div class="hrs">
-        <span>每</span><input id="autoHours" type="number" min="1" max="168" value="6" onchange="setAuto()"><span>小时</span>
+  <!-- ========== 主页 ========== -->
+  <div id="pg-home" class="page active">
+    <section class="card">
+      <div class="master">
+        <div>
+          <div class="mt">模块总开关</div>
+          <div class="ms" id="masterHint">读取中…</div>
+        </div>
+        <div id="knob" class="knob" onclick="toggle()"></div>
       </div>
-    </div>
-    <div class="empty" id="autoHint" style="margin-top:6px"></div>
-  </section>
+    </section>
 
-  <section class="card">
-    <h2>节点 <small id="nodeHint">测速后显示延迟</small></h2>
-    <div id="nodes" class="nodes"><div class="empty">暂无节点</div></div>
-  </section>
+    <section class="card">
+      <div class="row"><span>当前节点</span><b id="cur">-</b></div>
+      <div class="row"><span>延迟</span><b id="delay">-</b></div>
+      <div class="row"><span>节点总数</span><b id="total">-</b></div>
+      <div class="row"><span>出口测试</span><b id="egress">-</b></div>
+      <div class="btns">
+        <button onclick="testEgress()">测试出口</button>
+        <button onclick="speedtest()">测速</button>
+      </div>
+    </section>
+
+    <section class="card" style="padding:6px 14px">
+      <div class="entry" onclick="go('subs')">
+        <div class="l"><span class="t">订阅管理</span><span class="s" id="enSubs">-</span></div><span class="a">›</span>
+      </div>
+      <div class="entry" onclick="go('nodes')">
+        <div class="l"><span class="t">节点列表</span><span class="s" id="enNodes">-</span></div><span class="a">›</span>
+      </div>
+      <div class="entry" onclick="go('status')">
+        <div class="l"><span class="t">运行状态</span><span class="s" id="enStatus">-</span></div><span class="a">›</span>
+      </div>
+      <div class="entry" onclick="go('conn')">
+        <div class="l"><span class="t">实时连接</span><span class="s" id="enConn">点击查看</span></div><span class="a">›</span>
+      </div>
+    </section>
+  </div>
+
+  <!-- ========== 订阅 ========== -->
+  <div id="pg-subs" class="page">
+    <div class="back" onclick="go('home')"><span class="ar">‹</span> 返回</div>
+    <section class="card">
+      <h2>订阅 <small id="subHint"></small></h2>
+      <div id="subs"><div class="empty">还没有订阅</div></div>
+      <div class="add">
+        <input id="sname" placeholder="备注（可空）">
+        <input id="surl" placeholder="订阅链接 https://..." autocapitalize=off autocorrect=off spellcheck=false>
+        <button class="primary" onclick="addSub()">添加订阅</button>
+      </div>
+      <div class="btns"><button class="primary" onclick="build()">立即更新订阅</button></div>
+      <div class="auto-row">
+        <label class="sw"><input type="checkbox" id="autoOn" onchange="setAuto()"><span>自动更新订阅</span></label>
+        <div class="hrs">
+          <span>每</span><input id="autoHours" type="number" min="1" max="168" value="6" onchange="setAuto()"><span>小时</span>
+        </div>
+      </div>
+      <div class="empty" id="autoHint" style="margin-top:6px"></div>
+    </section>
+  </div>
+
+  <!-- ========== 节点 ========== -->
+  <div id="pg-nodes" class="page">
+    <div class="back" onclick="go('home')"><span class="ar">‹</span> 返回</div>
+    <section class="card">
+      <h2>节点 <small id="nodeHint">测速后显示延迟</small></h2>
+      <div id="nodes" class="nodes"><div class="empty">暂无节点</div></div>
+    </section>
+  </div>
+
+  <!-- ========== 运行状态 ========== -->
+  <div id="pg-status" class="page">
+    <div class="back" onclick="go('home')"><span class="ar">‹</span> 返回</div>
+    <section class="card">
+      <h2>运行状态 <small id="sysHint"></small></h2>
+      <div id="sys" class="nodes"><div class="empty">读取中</div></div>
+    </section>
+  </div>
+
+  <!-- ========== 实时连接 ========== -->
+  <div id="pg-conn" class="page">
+    <div class="back" onclick="go('home')"><span class="ar">‹</span> 返回</div>
+    <section class="card">
+      <h2>实时连接 <small id="connHint">点击刷新</small></h2>
+      <div class="btns"><button class="primary" onclick="loadConn()">刷新连接</button></div>
+      <div id="conns" class="nodes"><div class="empty">点上方按钮查看当前连接</div></div>
+    </section>
+  </div>
 </div>
 <div id="toast" class="toast"></div>
 
 <script>
 let state={running:false,current:"",delay:0,total:0,subs:[],nodes:[]};
 let busy=false;
+let curPage='home';
 
 function toast(t){const e=document.getElementById('toast');e.textContent=t;e.classList.add('show');clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove('show'),2200);}
 function setBadge(on){const b=document.getElementById('badge');b.textContent=on?'运行中':'已停用';b.className='badge '+(on?'on':'off');}
 function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+
+function go(p){
+  curPage=p;
+  document.querySelectorAll('.page').forEach(el=>el.classList.remove('active'));
+  const el=document.getElementById('pg-'+(p==='home'?'home':p));
+  if(el)el.classList.add('active');
+  if(p==='conn')loadConn();
+  if(p==='nodes')renderNodes();
+  if(p==='status')renderSys();
+  if(p==='subs')renderSubs();
+  window.scrollTo(0,0);
+}
 
 async function api(path,opt){
   const r=await fetch(path,opt||{});
@@ -118,17 +211,51 @@ async function load(){
     document.getElementById('cur').textContent=state.current||'-';
     document.getElementById('delay').textContent=state.delay?state.delay+' ms':'-';
     document.getElementById('total').textContent=state.total||0;
-    document.getElementById('toggleBtn').textContent=state.running?'停用':'启用';
-    document.getElementById('toggleBtn').className=state.running?'danger':'primary';
-    renderSubs();renderNodes();renderAuto();
+    renderMaster();renderHome();renderSubs();renderNodes();renderAuto();renderSys();
   }catch(e){toast('读取状态失败');}
+}
+
+function renderMaster(){
+  const k=document.getElementById('knob');
+  k.className='knob '+(state.running?'on':'off');
+  document.getElementById('masterHint').textContent=state.running?'已启用：无法直连的流量走代理池':'已停用：所有流量直连，代理规则已撤销';
+}
+
+function renderHome(){
+  const subs=state.subs||[],nodes=state.nodes||[];
+  document.getElementById('enSubs').textContent=(subs.length||0)+' 条订阅'+(state.auto&&state.auto.on?' · 自动更新开':' · 自动更新关');
+  document.getElementById('enNodes').textContent=(nodes.length||0)+' 个节点'+(state.delay?(' · 当前 '+state.delay+'ms'):'');
+  const sys=state.sleep?'休眠中，后台探测已暂停':'正常'+(state.guard&&state.guard.alive?' · 守护在线':'');
+  document.getElementById('enStatus').textContent=sys;
+  document.getElementById('enConn').textContent='点击查看当前出口';
+}
+
+function renderSys(){
+  const p=state.probe||{},c=state.cool||{},pl=state.pools||{},f=state.fail||{};
+  const bad=(p.samples&&p.fail)?Math.round(p.fail*100/p.samples):0;
+  document.getElementById('sysHint').textContent=state.sleep?'休眠中':'正常';
+  const sh=state.share||[], g=state.guard||{};
+  const full=(pl.yt||0)>=8&&(pl.gg||0)>=8&&(pl.tg||0)>=8&&(pl.www||0)>=8;
+  const rows=[
+    ['固定池', 'YouTube '+ (pl.yt||0) +' · Google '+ (pl.gg||0) +' · Telegram '+ (pl.tg||0) +' · 通用 '+ (pl.www||0)],
+    ['当前节点', (pl.yt_now||'-') +' / '+ (pl.gg_now||'-') +' / '+ (pl.tg_now||'-') +' / '+ (pl.www_now||'-')],
+    ['共享核心', (sh.length||0) +' 个'+(sh.length?('：'+sh.join(', ')):'（暂无多站兼优节点）')],
+    ['补池节奏', full?'四池已满，静默 10 分钟':(state.sleep?'设备休眠，已暂停':'池未满，按需补测')],
+    ['探测速率', (p.rate||0) +' 个/秒 · 突发上限 '+ (p.burst||0)],
+    ['退避倍数', (p.factor||1) +' 倍'+((p.factor||1)>1?'（失败率偏高，已自动放慢）':'')],
+    ['探测样本', (p.samples||0) +' 次 · 失败 '+ (p.fail||0) +' 次（'+ bad +'%）'],
+    ['冷却节点', (c.count||0) +' 个'+(c.count?('：'+c.nodes.slice(0,6).join(', ')):'')],
+    ['守护进程', (g.alive?'运行中':'未运行')+(g.hb_age!=null&&g.hb_age>=0?(' · 心跳 '+g.hb_age+' 秒前'):'')],
+    ['直连失败记录', '域名 '+ (f.domain||0) +' · IP '+ (f.ip||0) +'（1 小时自动过期）'],
+  ];
+  document.getElementById('sys').innerHTML=rows.map(r=>`<div class="n"><span class="nn">${r[0]}</span><span class="nd">${esc(r[1])}</span></div>`).join('');
 }
 
 function renderAuto(){
   const a=state.auto||{};
   document.getElementById('autoOn').checked=!!a.on;
   if(a.hours){document.getElementById('autoHours').value=String(a.hours);}
-  document.getElementById('autoHint').textContent=a.last?('上次自动更新：'+a.last):'尚未自动更新过';
+  document.getElementById('autoHint').textContent=(a.last?('上次自动更新：'+a.last):'尚未自动更新过')+(state.sleep?' · 设备休眠，已暂停后台探测':'');
 }
 
 async function setAuto(){
@@ -173,9 +300,20 @@ function renderNodes(){
   box.innerHTML=list.map(n=>{
     const cur=n.name===state.current?' cur':'';
     const bad=(n.delay!=null&&n.delay<=0)?' bad':'';
-    const d=(n.delay==null||n.delay<0)?'-':(n.delay===0?'不可用':n.delay+' ms');
+    const cool=(state.cool&&state.cool.nodes||[]).includes(n.name);
+    const d=(n.delay==null)?'-':(n.delay<0?(cool?'冷却中':'不可测'):(n.delay===0?'待测':n.delay+' ms'));
     return `<div class="n${cur}${bad}"><span class="nn">${esc(n.name)}</span><span class="nd">${d}</span></div>`;
   }).join('');
+}
+
+async function loadConn(){
+  try{
+    const c=await api('/api/conn');
+    document.getElementById('connHint').textContent='共 '+c.total+' 条 · 累计 '+(c.dl/1048576).toFixed(1)+' MB';
+    const box=document.getElementById('conns');
+    if(!c.conn.length){box.innerHTML='<div class="empty">当前没有活动连接</div>';return;}
+    box.innerHTML=c.conn.map(x=>`<div class="n"><span class="nn">${x.proxy?'🔒':''}${esc(x.proc||'未知')}</span><span class="nd">${esc(x.host||x.dest)}${x.proxy?' · '+esc(x.node):''} · ${x.kb}KB</span></div>`).join('');
+  }catch(e){toast('读取连接失败');}
 }
 
 async function addSub(){
@@ -221,11 +359,17 @@ async function speedtest(){
 }
 
 async function toggle(){
+  const k=document.getElementById('knob');
+  if(k.classList.contains('busy'))return;
+  k.classList.add('busy');
+  const to=!state.running;
+  if(!to && !confirm('停用后所有流量直连、代理规则将撤销，网络恢复为本地直连。确定停用？')){k.classList.remove('busy');return;}
   try{
-    await api('/api/toggle',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({on:!state.running})});
-    toast(state.running?'已停用':'已启用');
-    load();
+    await api('/api/toggle',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({on:to})});
+    toast(to?'已启用，代理规则会在 20 秒内自动恢复':'已停用，流量已回到直连');
+    await load();
   }catch(e){toast('操作失败');}
+  k.classList.remove('busy');
 }
 
 async function testEgress(){
