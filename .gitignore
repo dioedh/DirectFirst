@@ -1,13 +1,13 @@
-# 运行数据与本地临时文件
+# 本地运行产物
 *.zip
 *.log
-ui/aeui
-mod/bin/aeui
-mod/bin/mihomo
-mod/Country.mmdb
-mod/geoip.db
-mod/geosite.dat
 __pycache__/
 subcheck/
 subs/
 *.tmp
+# 运行数据（含节点/订阅，绝不入库）
+subs.json
+pools.json
+nodeSec.json
+config.yaml.bak
+# 注意：mod/bin/mihomo、mod/bin/aeui、Country.mmdb、geoip.db、geosite.dat 已入库
