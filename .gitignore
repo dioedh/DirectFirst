@@ -1,0 +1,13 @@
+# 运行数据与本地临时文件
+*.zip
+*.log
+ui/aeui
+mod/bin/aeui
+mod/bin/mihomo
+mod/Country.mmdb
+mod/geoip.db
+mod/geosite.dat
+__pycache__/
+subcheck/
+subs/
+*.tmp
