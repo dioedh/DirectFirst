@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Auto Egress</title>
+<style>
+:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--tx:#e6edf3;--dim:#8b949e;--ok:#3fb950;--bad:#f85149;--acc:#2f81f7}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.55 -apple-system,"PingFang SC","Noto Sans SC",sans-serif}
+.wrap{max-width:640px;margin:0 auto;padding:18px 16px 40px}
+header{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
+h1{font-size:19px;margin:0;font-weight:600;letter-spacing:.3px}
+.badge{font-size:12px;padding:4px 10px;border-radius:99px;border:1px solid var(--line);color:var(--dim)}
+.badge.on{color:var(--ok);border-color:#238636;background:#0f2417}
+.badge.off{color:var(--bad);border-color:#5a1e1e;background:#250f0f}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}
+.row{display:flex;justify-content:space-between;padding:5px 0;font-size:14px;color:var(--dim)}
+.row b{color:var(--tx);font-weight:500}
+h2{font-size:14px;margin:0 0 10px;color:var(--dim);font-weight:500;display:flex;align-items:center;gap:6px}
+h2 small{color:var(--dim);font-weight:400}
+.btns{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+button{flex:1;min-width:92px;background:#21262d;color:var(--tx);border:1px solid var(--line);border-radius:8px;padding:9px 10px;font-size:14px;font-family:inherit}
+button:active{background:#30363d}
+button.primary{background:var(--acc);border-color:var(--acc);color:#fff}
+button.danger{color:var(--bad);border-color:#5a1e1e}
+button:disabled{opacity:.45}
+.sub{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid #21262d}
+.sub:last-child{border-bottom:0}
+.sub .meta{flex:1;min-width:0}
+.sub .nm{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sub .ln{font-size:12px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sub .cnt{font-size:12px;color:var(--dim);white-space:nowrap}
+.sub button{flex:0 0 auto;min-width:56px;padding:6px 10px;font-size:13px}
+.add{display:flex;flex-direction:column;gap:8px;margin-top:12px}
+.add input{background:#0d1117;border:1px solid var(--line);border-radius:8px;color:var(--tx);padding:9px 10px;font-size:14px;font-family:inherit}
+.add input::placeholder{color:#484f58}
+.nodes{max-height:320px;overflow:auto;margin-top:4px}
+.auto-row{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;padding-top:12px;border-top:1px solid #21262d}
+.auto-row .hrs{display:flex;align-items:center;gap:6px;color:#8b949e;font-size:12px}
+.auto-row .hrs input{width:66px;padding:6px 8px;border-radius:8px;border:1px solid #30363d;background:#0d1117;color:#e6edf3;font-size:13px}
+.sw{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--tx)}
+.sw input{width:18px;height:18px;accent-color:var(--acc)}
+select{background:#0d1117;border:1px solid var(--line);border-radius:8px;color:var(--tx);padding:8px 10px;font-size:13px;font-family:inherit}
+.n{display:flex;justify-content:space-between;padding:6px 0;font-size:13px;border-bottom:1px solid #1b2028}
+.n:last-child{border-bottom:0}
+.n .nn{color:var(--dim)}
+.n .nd{color:var(--ok)}
+.n.cur .nn{color:var(--acc)}
+.n.bad .nd{color:var(--bad)}
+.empty{color:var(--dim);font-size:13px;padding:10px 0}
+.toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);background:#21262d;border:1px solid var(--line);color:var(--tx);padding:9px 16px;border-radius:8px;font-size:13px;opacity:0;transition:.2s;pointer-events:none;max-width:88%}
+.toast.show{opacity:1}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Auto Egress</h1>
+    <div id="badge" class="badge">检测中</div>
+  </header>
+
+  <section class="card">
+    <div class="row"><span>当前节点</span><b id="cur">-</b></div>
+    <div class="row"><span>延迟</span><b id="delay">-</b></div>
+    <div class="row"><span>节点总数</span><b id="total">-</b></div>
+    <div class="row"><span>出口测试</span><b id="egress">-</b></div>
+    <div class="btns">
+      <button onclick="testEgress()">测试出口</button>
+      <button onclick="speedtest()">测速</button>
+      <button id="toggleBtn" class="danger" onclick="toggle()">停用</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>订阅 <small id="subHint"></small></h2>
+    <div id="subs"><div class="empty">还没有订阅</div></div>
+    <div class="add">
+      <input id="sname" placeholder="备注（可空）">
+      <input id="surl" placeholder="订阅链接 https://..." autocapitalize=off autocorrect=off spellcheck=false>
+      <button class="primary" onclick="addSub()">添加订阅</button>
+    </div>
+    <div class="btns"><button class="primary" onclick="build()">立即更新订阅</button></div>
+    <div class="auto-row">
+      <label class="sw"><input type="checkbox" id="autoOn" onchange="setAuto()"><span>自动更新订阅</span></label>
+      <div class="hrs">
+        <span>每</span><input id="autoHours" type="number" min="1" max="168" value="6" onchange="setAuto()"><span>小时</span>
+      </div>
+    </div>
+    <div class="empty" id="autoHint" style="margin-top:6px"></div>
+  </section>
+
+  <section class="card">
+    <h2>节点 <small id="nodeHint">测速后显示延迟</small></h2>
+    <div id="nodes" class="nodes"><div class="empty">暂无节点</div></div>
+  </section>
+</div>
+<div id="toast" class="toast"></div>
+
+<script>
+let state={running:false,current:"",delay:0,total:0,subs:[],nodes:[]};
+let busy=false;
+
+function toast(t){const e=document.getElementById('toast');e.textContent=t;e.classList.add('show');clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove('show'),2200);}
+function setBadge(on){const b=document.getElementById('badge');b.textContent=on?'运行中':'已停用';b.className='badge '+(on?'on':'off');}
+function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+
+async function api(path,opt){
+  const r=await fetch(path,opt||{});
+  if(!r.ok) throw new Error('HTTP '+r.status);
+  return r.json();
+}
+
+async function load(){
+  try{
+    state=await api('/api/state');
+    setBadge(state.running);
+    document.getElementById('cur').textContent=state.current||'-';
+    document.getElementById('delay').textContent=state.delay?state.delay+' ms':'-';
+    document.getElementById('total').textContent=state.total||0;
+    document.getElementById('toggleBtn').textContent=state.running?'停用':'启用';
+    document.getElementById('toggleBtn').className=state.running?'danger':'primary';
+    renderSubs();renderNodes();renderAuto();
+  }catch(e){toast('读取状态失败');}
+}
+
+function renderAuto(){
+  const a=state.auto||{};
+  document.getElementById('autoOn').checked=!!a.on;
+  if(a.hours){document.getElementById('autoHours').value=String(a.hours);}
+  document.getElementById('autoHint').textContent=a.last?('上次自动更新：'+a.last):'尚未自动更新过';
+}
+
+async function setAuto(){
+  const on=document.getElementById('autoOn').checked;
+  let hours=parseInt(document.getElementById('autoHours').value,10)||6;
+  if(hours<1)hours=1;if(hours>168)hours=168;
+  document.getElementById('autoHours').value=String(hours);
+  try{
+    const r=await api('/api/auto',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({on:on,hours:hours})});
+    state.auto=r;
+    document.getElementById('autoHint').textContent=on?('已开启，每 '+hours+' 小时自动拉一次订阅'):'已关闭自动更新';
+    toast(on?'自动更新已开启':'自动更新已关闭');
+  }catch(e){toast('设置失败');}
+}
+
+function renderSubs(){
+  const box=document.getElementById('subs');
+  if(!state.subs||!state.subs.length){box.innerHTML='<div class="empty">还没有订阅</div>';return;}
+  document.getElementById('subHint').textContent='共 '+state.subs.length+' 条';
+  box.innerHTML=state.subs.map(s=>{
+    let host='';try{host=new URL(s.url).host}catch(e){host=''}
+    const err=s.err?' <span style="color:var(--bad)">失败</span>':'';
+    return `<div class="sub">
+      <div class="meta">
+        <div class="nm">${esc(s.name||s.id)}${err}</div>
+        <div class="ln">${esc(host)}${s.updated?' · '+esc(s.updated):''}</div>
+      </div>
+      <div class="cnt">${s.count||0} 节点</div>
+      <button class="danger" onclick="delSub('${esc(s.id)}')">删除</button>
+    </div>`;
+  }).join('');
+}
+
+function renderNodes(){
+  const box=document.getElementById('nodes');
+  if(!state.nodes||!state.nodes.length){box.innerHTML='<div class="empty">暂无节点，先添加订阅并更新</div>';return;}
+  document.getElementById('nodeHint').textContent=(state.live_at?('实时 · '+state.live_at+' 更新 · '):'')+'共 '+state.nodes.length+' 个';
+  const list=[...state.nodes].sort((a,b)=>{
+    if(a.name===state.current)return -1;if(b.name===state.current)return 1;
+    const da=a.delay==null?99999:a.delay,db=b.delay==null?99999:b.delay;return da-db;
+  });
+  box.innerHTML=list.map(n=>{
+    const cur=n.name===state.current?' cur':'';
+    const bad=(n.delay!=null&&n.delay<=0)?' bad':'';
+    const d=(n.delay==null||n.delay<0)?'-':(n.delay===0?'不可用':n.delay+' ms');
+    return `<div class="n${cur}${bad}"><span class="nn">${esc(n.name)}</span><span class="nd">${d}</span></div>`;
+  }).join('');
+}
+
+async function addSub(){
+  const url=document.getElementById('surl').value.trim();
+  const name=document.getElementById('sname').value.trim();
+  if(!url){toast('请输入订阅链接');return;}
+  try{
+    await api('/api/sub',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:'add',url:url,name:name})});
+    document.getElementById('surl').value='';document.getElementById('sname').value='';
+    toast('已添加');load();
+  }catch(e){toast('添加失败');}
+}
+
+async function delSub(id){
+  if(!confirm('删除这条订阅？'))return;
+  try{
+    await api('/api/sub',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:'del',id:id})});
+    toast('已删除');load();
+  }catch(e){toast('删除失败');}
+}
+
+async function build(){
+  if(busy)return;busy=true;toast('正在下载订阅并重建节点…');
+  try{
+    const r=await api('/api/build',{method:'POST'});
+    toast('完成，共 '+r.total+' 个节点'+(r.failed&&r.failed.length?'，失败 '+r.failed.length+' 条':''));
+    await load();
+  }catch(e){toast('更新失败');}
+  busy=false;
+}
+
+async function speedtest(){
+  if(busy)return;busy=true;toast('正在测速，节点多时需要几十秒…');
+  try{
+    const r=await api('/api/delay?force=1',{method:'POST'});
+    state.nodes=r.nodes;state.delay=r.delay;state.current=r.current||state.current;
+    renderNodes();
+    document.getElementById('delay').textContent=state.delay?state.delay+' ms':'-';
+    document.getElementById('cur').textContent=state.current||'-';
+    toast('测速完成');
+  }catch(e){toast('测速失败');}
+  busy=false;
+}
+
+async function toggle(){
+  try{
+    await api('/api/toggle',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({on:!state.running})});
+    toast(state.running?'已停用':'已启用');
+    load();
+  }catch(e){toast('操作失败');}
+}
+
+async function testEgress(){
+  document.getElementById('egress').textContent='测试中…';
+  try{
+    const r=await api('/api/egress',{method:'POST'});
+    document.getElementById('egress').textContent=r.ok?'正常 '+(r.ms||0)+' ms':'失败';
+    document.getElementById('egress').style.color=r.ok?'var(--ok)':'var(--bad)';
+  }catch(e){document.getElementById('egress').textContent='失败';}
+}
+
+load();setInterval(load,15000);
+</script>
+</body>
+</html>
