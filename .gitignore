@@ -10,4 +10,8 @@ subs.json
 pools.json
 nodeSec.json
 config.yaml.bak
-# 注意：mod/bin/mihomo、mod/bin/aeui、Country.mmdb、geoip.db、geosite.dat 已入库
+# 大二进制只走 Releases，不入 git
+mod/bin/
+mod/Country.mmdb
+mod/geoip.db
+mod/geosite.dat

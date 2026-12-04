@@ -1,6 +1,6 @@
 id=autoegress
 name=DirectFirst
-version=v1.0.0
-versionCode=100
+version=v1.1.0
+versionCode=110
 author=Delete&
 description=直连优先：能直连的流量不走代理，走不通的自动选最快节点。含节点池、实时测速、自动切换、订阅自动更新、休眠节能。

@@ -35,10 +35,10 @@ dns:
         - +.icloud.com
     fake-ip-range: 198.18.0.1/16
     ipv6: false
-    listen: 0.0.0.0:1053
+    listen: 127.0.0.1:1053
     nameserver:
-        - https://doh.pub/dns-query
-        - https://dns.alidns.com/dns-query
+        - 223.5.5.5
+        - 119.29.29.29
     nameserver-policy:
         geosite:cn:
             - 223.5.5.5
@@ -49,7 +49,7 @@ dns:
 external-controller: 127.0.0.1:9090
 geoip: true
 ipv6: false
-log-level: warning
+log-level: error
 unified-delay: true
 mixed-port: 7890
 mode: rule

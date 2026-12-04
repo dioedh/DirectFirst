@@ -17,6 +17,7 @@ h1{font-size:19px;margin:0;font-weight:600;letter-spacing:.3px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}
 .row{display:flex;justify-content:space-between;padding:5px 0;font-size:14px;color:var(--dim)}
 .row b{color:var(--tx);font-weight:500}
+.row a{color:var(--acc);text-decoration:none}
 h2{font-size:14px;margin:0 0 10px;color:var(--dim);font-weight:500;display:flex;align-items:center;gap:6px}
 h2 small{color:var(--dim);font-weight:400}
 .btns{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
@@ -116,12 +117,20 @@ select{background:#0d1117;border:1px solid var(--line);border-radius:8px;color:v
       <div class="entry" onclick="go('nodes')">
         <div class="l"><span class="t">节点列表</span><span class="s" id="enNodes">-</span></div><span class="a">›</span>
       </div>
+      <div class="entry" onclick="go('pools')">
+        <div class="l"><span class="t">四个节点池</span><span class="s" id="enPools">-</span></div><span class="a">›</span>
+      </div>
       <div class="entry" onclick="go('status')">
         <div class="l"><span class="t">运行状态</span><span class="s" id="enStatus">-</span></div><span class="a">›</span>
       </div>
       <div class="entry" onclick="go('conn')">
         <div class="l"><span class="t">实时连接</span><span class="s" id="enConn">点击查看</span></div><span class="a">›</span>
       </div>
+    </section>
+
+    <section class="card">
+      <div class="row"><span>作者</span><b>Delete&amp;</b></div>
+      <div class="row"><span>开源仓库</span><b><a href="https://github.com/dioedh/DirectFirst" target="_blank" rel="noopener">dioedh/DirectFirst</a></b></div>
     </section>
   </div>
 
@@ -154,6 +163,12 @@ select{background:#0d1117;border:1px solid var(--line);border-radius:8px;color:v
       <h2>节点 <small id="nodeHint">测速后显示延迟</small></h2>
       <div id="nodes" class="nodes"><div class="empty">暂无节点</div></div>
     </section>
+  </div>
+
+  <!-- ========== 节点池 ========== -->
+  <div id="pg-pools" class="page">
+    <div class="back" onclick="go('home')"><span class="ar">‹</span> 返回</div>
+    <div id="pools"><div class="empty">读取中…</div></div>
   </div>
 
   <!-- ========== 运行状态 ========== -->
@@ -193,6 +208,7 @@ function go(p){
   if(el)el.classList.add('active');
   if(p==='conn')loadConn();
   if(p==='nodes')renderNodes();
+  if(p==='pools')renderPools();
   if(p==='status')renderSys();
   if(p==='subs')renderSubs();
   window.scrollTo(0,0);
@@ -211,7 +227,7 @@ async function load(){
     document.getElementById('cur').textContent=state.current||'-';
     document.getElementById('delay').textContent=state.delay?state.delay+' ms':'-';
     document.getElementById('total').textContent=state.total||0;
-    renderMaster();renderHome();renderSubs();renderNodes();renderAuto();renderSys();
+    renderMaster();renderHome();renderSubs();renderNodes();renderAuto();renderSys();renderPools();
   }catch(e){toast('读取状态失败');}
 }
 
@@ -227,6 +243,9 @@ function renderHome(){
   document.getElementById('enNodes').textContent=(nodes.length||0)+' 个节点'+(state.delay?(' · 当前 '+state.delay+'ms'):'');
   const sys=state.sleep?'休眠中，后台探测已暂停':'正常'+(state.guard&&state.guard.alive?' · 守护在线':'');
   document.getElementById('enStatus').textContent=sys;
+  const pl=state.pools||{};
+  document.getElementById('enPools').textContent=
+    'YouTube '+(pl.yt||0)+' · Google '+(pl.gg||0)+' · Telegram '+(pl.tg||0)+' · 通用 '+(pl.www||0);
   document.getElementById('enConn').textContent='点击查看当前出口';
 }
 
@@ -289,21 +308,76 @@ function renderSubs(){
   }).join('');
 }
 
+let showBad=false;
+function toggleBad(){showBad=!showBad;renderNodes();}
 function renderNodes(){
   const box=document.getElementById('nodes');
   if(!state.nodes||!state.nodes.length){box.innerHTML='<div class="empty">暂无节点，先添加订阅并更新</div>';return;}
-  document.getElementById('nodeHint').textContent=(state.live_at?('实时 · '+state.live_at+' 更新 · '):'')+'共 '+state.nodes.length+' 个';
+  const ok=n=>n.delay!=null&&n.delay>0;
+  const usable=state.nodes.filter(ok).length;
+  document.getElementById('nodeHint').textContent=(state.live_at?('实时 · '+state.live_at+' 更新 · '):'')+'可用 '+usable+' / 共 '+state.nodes.length+' 个 · 按延迟排序';
   const list=[...state.nodes].sort((a,b)=>{
-    if(a.name===state.current)return -1;if(b.name===state.current)return 1;
-    const da=a.delay==null?99999:a.delay,db=b.delay==null?99999:b.delay;return da-db;
+    const va=ok(a)?a.delay:1e9, vb=ok(b)?b.delay:1e9;
+    if(va!==vb) return va-vb;
+    if(a.name===state.current) return -1;
+    if(b.name===state.current) return 1;
+    return (a.name||'').localeCompare(b.name||'');
   });
-  box.innerHTML=list.map(n=>{
+  const coolL=(state.cool&&state.cool.nodes)||[];
+  const row=n=>{
     const cur=n.name===state.current?' cur':'';
-    const bad=(n.delay!=null&&n.delay<=0)?' bad':'';
-    const cool=(state.cool&&state.cool.nodes||[]).includes(n.name);
-    const d=(n.delay==null)?'-':(n.delay<0?(cool?'冷却中':'不可测'):(n.delay===0?'待测':n.delay+' ms'));
+    const bad=ok(n)?'':' bad';
+    const d=ok(n)?(n.delay+' ms'):(n.delay==null?'-':(n.delay<0?(coolL.includes(n.name)?'冷却中':'不可测'):'待测'));
     return `<div class="n${cur}${bad}"><span class="nn">${esc(n.name)}</span><span class="nd">${d}</span></div>`;
-  }).join('');
+  };
+  const good=list.filter(ok), rest=list.filter(n=>!ok(n));
+  let html=good.map(row).join('');
+  if(!good.length) html+='<div class="empty">当前没有可用节点</div>';
+  if(rest.length){
+    html+=`<div class="n bad" onclick="toggleBad()" style="cursor:pointer"><span class="nn">其余 ${rest.length} 个不可用/待测</span><span class="nd">${showBad?'收起 ▴':'展开 ▾'}</span></div>`;
+    if(showBad) html+=rest.map(row).join('');
+  }
+  box.innerHTML=html;
+}
+
+// ===== 四个节点池 =====
+const POOL_META=[['yt','YouTube'],['gg','Google'],['tg','Telegram'],['www','通用站点']];
+let poolBad={yt:false,gg:false,tg:false,www:false};
+function togglePoolBad(k){poolBad[k]=!poolBad[k];renderPools();}
+function renderPools(){
+  const box=document.getElementById('pools');if(!box)return;
+  const pl=state.pool_list||{},now=state.pools||{};
+  const dl={};(state.nodes||[]).forEach(n=>{dl[n.name]=n.delay;});
+  const coolL=(state.cool&&state.cool.nodes)||[];
+  const okd=n=>dl[n]!=null&&dl[n]>0;
+  let html='';
+  for(const [k,label] of POOL_META){
+    const arr=(pl[k]||[]).slice();
+    const cur=now[k+'_now']||'-';
+    arr.sort((a,b)=>{const va=okd(a)?dl[a]:1e9,vb=okd(b)?dl[b]:1e9;if(va!==vb)return va-vb;return a.localeCompare(b);});
+    const good=arr.filter(okd),rest=arr.filter(n=>!okd(n));
+    const curTxt=okd(cur)?(dl[cur]+' ms'):'不可用';
+    html+=`<section class="card"><h2>${label} <small>${arr.length} / 8 个 · 当前 ${esc(cur)} · ${curTxt}</small></h2><div class="nodes">`;
+    if(!good.length)html+='<div class="empty">该池暂无可用节点</div>';
+    html+=good.map(n=>`<div class="n${n===cur?' cur':''}" onclick="pick('${k}','${esc(n)}')"><span class="nn">${esc(n)}${n===cur?' · 使用中':''}</span><span class="nd">${dl[n]} ms</span></div>`).join('');
+    if(rest.length){
+      html+=`<div class="n bad" onclick="togglePoolBad('${k}')"><span class="nn">其余 ${rest.length} 个不可用</span><span class="nd">${poolBad[k]?'收起 ▴':'展开 ▾'}</span></div>`;
+      if(poolBad[k]){
+        html+=rest.map(n=>`<div class="n bad" onclick="pick('${k}','${esc(n)}')"><span class="nn">${esc(n)}</span><span class="nd">${dl[n]==null?'待测':(dl[n]<0?(coolL.includes(n)?'冷却中':'不可测'):dl[n]+' ms')}</span></div>`).join('');
+      }
+    }
+    html+='</div></section>';
+  }
+  box.innerHTML=html;
+}
+async function pick(g,n){
+  if(busy)return;busy=true;
+  try{
+    await api('/api/pick',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({g:g,n:n})});
+    toast('已切到 '+n);
+    await load();
+  }catch(e){toast('切换失败：'+(e.message||e));}
+  finally{busy=false;}
 }
 
 async function loadConn(){

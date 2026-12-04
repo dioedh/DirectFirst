@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -125,7 +126,7 @@ func saveSec() {
 	secMu.RLock()
 	b, _ := json.Marshal(nodeSec)
 	secMu.RUnlock()
-	os.WriteFile(pth("nodeSec.json"), b, 0644)
+	writeFileAtomic(pth("nodeSec.json"), b, 0644)
 }
 
 func loadSec() {
@@ -155,7 +156,7 @@ func loadStore() Store {
 
 func saveStore(s Store) {
 	b, _ := json.MarshalIndent(s, "", "  ")
-	os.WriteFile(pth("subs.json"), b, 0644)
+	writeFileAtomic(pth("subs.json"), b, 0644)
 }
 
 func fetch(target string, viaProxy bool) ([]byte, error) {
@@ -676,7 +677,7 @@ func buildConfig() (int, []string, error) {
 		"tcp-concurrent":      true,
 		"unified-delay":       true,
 		"mode":                "rule",
-		"log-level":           "warning",
+		"log-level":           "error",
 		"find-process-mode":   "always",
 		"external-controller": "127.0.0.1:9090",
 		"secret":              ctrlKey,
@@ -684,7 +685,7 @@ func buildConfig() (int, []string, error) {
 		"ipv6":                false,
 		"dns": map[string]interface{}{
 			"enable":             true,
-			"listen":             "0.0.0.0:1053",
+			"listen":             "127.0.0.1:1053",
 			"ipv6":               false,
 			"enhanced-mode":      "fake-ip",
 			"fake-ip-range":      "198.18.0.1/16",
@@ -696,7 +697,9 @@ func buildConfig() (int, []string, error) {
 				"+.bilibili.com", "+.douyin.com", "+.bytedance.com", "+.amap.com",
 				"+.12306.cn", "+.dingtalk.com", "+.aliyun.com", "+.baidu.com",
 				"+.xiaomi.com", "+.mi.com", "+.apple.com", "+.icloud.com"},
-			"nameserver": []string{"https://doh.pub/dns-query", "https://dns.alidns.com/dns-query"},
+			// 明文上游而非 DoH：DoH 要先解析 doh.pub 再握手，一旦这一步出问题
+			// 就是全局 DNS 超时（全网断），比"可能被污染"严重得多。
+			"nameserver": []string{"223.5.5.5", "119.29.29.29"},
 			"nameserver-policy": map[string]interface{}{
 				"geosite:cn":      []string{"223.5.5.5", "119.29.29.29"},
 				"geosite:private": []string{"223.5.5.5", "119.29.29.29"},
@@ -763,9 +766,21 @@ func buildConfig() (int, []string, error) {
 	if err != nil {
 		return 0, failed, err
 	}
-	os.WriteFile(pth("config.yaml"), out, 0644)
+	snap, snapErr := snapBegin("build")
+	if err := writeFileAtomic(pth("config.yaml"), out, 0644); err != nil {
+		return 0, failed, err
+	}
 	saveStore(st)
 	restartCore()
+	// 构建同样走事务验证：配置读不回来或核心起不来就退回构建前的状态
+	if verr := txnVerify(); verr != nil {
+		logf("build verify failed: %v -> rollback", verr)
+		if snapErr == nil {
+			snapRollback(snap)
+		}
+		restartCore()
+		return 0, failed, verr
+	}
 	return len(all), failed, nil
 }
 
@@ -909,9 +924,71 @@ func stateHandler(w http.ResponseWriter, r *http.Request) {
 			"yt_now": groupNow("AUTO-YT"), "gg_now": groupNow("AUTO-GG"), "tg_now": groupNow("AUTO-TG"), "www_now": groupNow("AUTO-WWW"),
 		},
 		"share": p.Share,
+		"pool_list": map[string]interface{}{
+			"yt": p.YT, "gg": p.GG, "tg": p.TG, "www": p.WW,
+		},
 		"guard": guardStat(),
 		"fail":  map[string]interface{}{"domain": fd, "ip": fi},
 	})
+}
+
+// 手动把某个分组切到指定节点。只允许池内或共享池内的节点，
+// 避免 UI 把全网任意节点写进分组后直接用不了。
+func pickHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" {
+		http.Error(w, "POST only", 405)
+		return
+	}
+	var req struct {
+		G string `json:"g"`
+		N string `json:"n"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.N == "" {
+		http.Error(w, "bad request", 400)
+		return
+	}
+	group := map[string]string{"yt": "AUTO-YT", "gg": "AUTO-GG", "tg": "AUTO-TG", "www": "AUTO-WWW"}[req.G]
+	if group == "" {
+		http.Error(w, "unknown group", 400)
+		return
+	}
+	p := loadPools()
+	var pool []string
+	switch req.G {
+	case "yt":
+		pool = p.YT
+	case "gg":
+		pool = p.GG
+	case "tg":
+		pool = p.TG
+	case "www":
+		pool = p.WW
+	}
+	allowed := false
+	for _, n := range pool {
+		if n == req.N {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		for _, n := range p.Share {
+			if n == req.N {
+				allowed = true
+				break
+			}
+		}
+	}
+	if !allowed {
+		http.Error(w, "node not in pool", 400)
+		return
+	}
+	if err := setGroupNow(group, req.N); err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	logf("pick %s -> %s", group, req.N)
+	writeJSON(w, map[string]interface{}{"ok": true, "group": group, "node": req.N})
 }
 
 func connHandler(w http.ResponseWriter, r *http.Request) {
@@ -1039,6 +1116,39 @@ type MatrixRow struct {
 	WW   int    `json:"ww"`
 }
 
+// 最近一次全量矩阵结果。池子是有限的，节点大面积失效时池内会全死，
+// 必须能从这一刻的全网活节点里扩池，否则切换器永远切不出去。
+var (
+	lastRowsMu sync.Mutex
+	lastRows   []MatrixRow
+)
+
+// 取某一站点维度的延迟，返回 0 表示未测。
+func rowDelay(x MatrixRow, key string) int {
+	switch key {
+	case "yt":
+		return x.YT
+	case "gg":
+		return x.GG
+	case "tg":
+		return x.TG
+	}
+	return x.WW
+}
+
+// 节点是否对某站点真实可用（以最近一次矩阵为准）。
+func nodeAliveFor(key, name string) bool {
+	lastRowsMu.Lock()
+	rows := lastRows
+	lastRowsMu.Unlock()
+	for _, x := range rows {
+		if x.Name == name {
+			return rowDelay(x, key) > 0
+		}
+	}
+	return true // 查不到就不否决，交给探测兜底
+}
+
 var (
 	probeMu     sync.Mutex
 	probeTokens float64
@@ -1053,20 +1163,30 @@ var (
 )
 
 const (
-	probeBaseRate = 6.0             // 令牌桶基础速率：每秒 6 个探测请求
-	probeBurst    = 12.0            // 突发上限
-	probeMaxWait  = 3 * time.Second // 单个探测最多等令牌 3 秒，等不到就跳过
-	coolSec       = 1800            // 失败节点冷却 30 分钟
+	probeBaseRate   = 6.0              // 令牌桶基础速率：每秒 6 个探测请求
+	probeBurst      = 12.0             // 突发上限
+	probeMatrixRate = 4.0              // 矩阵批量探测期间降到 4/s，比日常更保守，避免集中打节点/订阅源
+	probeMaxWait    = 12 * time.Second // 单个探测最多等令牌 12 秒。3 秒会让排队中的请求被大批判死（假阴性），
+	// 限速本身不变（仍 6/s），只是允许请求多等一会儿，不增加对节点的压力
+	coolSec = 1800 // 失败节点冷却 30 分钟
 )
 
 // probeGate 令牌桶，平滑探测速率，防止瞬时并发形成"一次全压"
+// 矩阵批量探测进行中。为 1 时：全局速率压到 probeMatrixRate，且其他探测循环让路，
+// 保证任何时刻只有一个探测源在打，绝不叠加成"快打"。
+var matrixActive int32
+
 func probeGate() bool {
 	deadline := time.Now().Add(probeMaxWait)
 	for {
 		f := backoffFactor()
+		rate := probeBaseRate
+		if atomic.LoadInt32(&matrixActive) == 1 {
+			rate = probeMatrixRate
+		}
 		probeMu.Lock()
 		now := time.Now()
-		probeTokens += now.Sub(probeLast).Seconds() * (probeBaseRate / f)
+		probeTokens += now.Sub(probeLast).Seconds() * (rate / f)
 		if probeTokens > probeBurst {
 			probeTokens = probeBurst
 		}
@@ -1159,7 +1279,7 @@ func probeCore(name, target string, force bool) int {
 			return -1
 		}
 	}
-	p := "/proxies/" + url.PathEscape(name) + "/delay?url=" + url.QueryEscape(target) + "&timeout=5000"
+	p := "/proxies/" + url.PathEscape(name) + "/delay?url=" + url.QueryEscape(target) + "&timeout=3000"
 	b, err := ctrl("GET", p, nil)
 	if err != nil {
 		recordProbe(false)
@@ -1173,16 +1293,61 @@ func probeCore(name, target string, force bool) int {
 		return -1
 	}
 	if v, ok := m["delay"].(float64); ok {
+		d := int(v)
+		// 顶到超时上限的数字不是"可用"，是没打通：按失败处理，避免假可用节点塞满池
+		if d >= 2900 {
+			recordProbe(false)
+			markFail(name)
+			return -1
+		}
 		recordProbe(true)
 		clearCool(name)
-		return int(v)
+		return d
 	}
 	recordProbe(false)
 	markFail(name)
 	return -1
 }
 
+// 矩阵探测是全模块最重的操作（全量节点 × 4 目标，受令牌桶限速约 200 秒起）。
+// 必须有结果缓存 + 并发合并：否则 UI 刷新、开机 apply、切换器同时要数据时会重复跑，
+// 互相拖死并让手机长时间高负载。
+var (
+	mxMu      sync.Mutex
+	mxRunning bool
+	mxLast    []MatrixRow
+	mxLastAt  time.Time
+)
+
+// 切换判定要"连续失败"才成立。
+// 单次探测失败很容易发生在限速排队、矩阵批量探测、WiFi/蜂窝切换的瞬间，
+// 一失败就换节点会造成来回抽搐：既让用户感到断流，又平白消耗节点连接，
+// 频繁换 IP 反而更容易被上游风控盯上。
+var (
+	swStreak   = map[string]int{}
+	swStreakMu sync.Mutex
+)
+
+const mxTTL = 5 * time.Minute
+
 func matrixRun() []MatrixRow {
+	mxMu.Lock()
+	if mxRunning {
+		old := mxLast
+		mxMu.Unlock()
+		return old
+	}
+	if len(mxLast) > 0 && time.Since(mxLastAt) < mxTTL {
+		old := mxLast
+		mxMu.Unlock()
+		return old
+	}
+	mxRunning = true
+	mxMu.Unlock()
+
+	atomic.StoreInt32(&matrixActive, 1)
+	defer atomic.StoreInt32(&matrixActive, 0)
+
 	names := listNodes()
 	rows := make([]MatrixRow, len(names))
 	sem := make(chan struct{}, 25)
@@ -1198,15 +1363,55 @@ func matrixRun() []MatrixRow {
 			row.GG = probeNodeURL(n, testURL)
 			row.TG = probeNodeURL(n, urlTG)
 			row.WW = probeNodeURL(n, urlWWW)
+			// 四个分站目标全灭时，用出口判活地址补测一次。
+			// 某些节点会单独屏蔽 gstatic / wikipedia，但实际能出网，
+			// 只看分站目标会把它误判成死节点。
+			if row.YT <= 0 && row.GG <= 0 && row.TG <= 0 && row.WW <= 0 {
+				if d := probeNodeURL(n, egressURL); d > 0 && d < 2900 {
+					row.GG = d
+				}
+			}
 			rows[i] = row
 		}(i, n)
 	}
 	wg.Wait()
+	lastRowsMu.Lock()
+	lastRows = rows
+	lastRowsMu.Unlock()
+	mxMu.Lock()
+	mxLast = rows
+	mxLastAt = time.Now()
+	mxRunning = false
+	mxMu.Unlock()
 	return rows
 }
 
 func matrixHandler(w http.ResponseWriter, r *http.Request) {
-	rows := matrixRun()
+	force := r.URL.Query().Get("force") == "1"
+	// force=1 供 UI“重测”按钮绕过缓存
+	if force {
+		mxMu.Lock()
+		mxLastAt = time.Time{}
+		mxMu.Unlock()
+	}
+	// 非阻塞：全量矩阵受限速约束要数分钟，页面刷新不能被它挂住，
+	// 更不能在已有实例跑的时候再把 UI 请求合并成空数据（会白屏）。
+	mxMu.Lock()
+	running := mxRunning
+	rows := mxLast
+	mxMu.Unlock()
+	// 只有显式重测才启动全量矩阵。
+	// 早期按 5 分钟 TTL 自动重跑，而一轮全量矩阵要十几分钟，缓存永远处于
+	// 过期状态，导致每次刷新页面都再触发一轮全量探测：既浪费流量，又构成
+	// 实质上的连续快打，有触发上游风控封节点的风险。
+	// 开机与首次进入都不再自动探测——节点池已由 applyPoolsFromDisk 从磁盘恢复。
+	if !running && force {
+		running = true
+		go matrixRun()
+	}
+	if rows == nil {
+		rows = []MatrixRow{}
+	}
 	yt, gg, tg, www := 0, 0, 0, 0
 	for _, x := range rows {
 		if x.YT > 0 {
@@ -1222,7 +1427,27 @@ func matrixHandler(w http.ResponseWriter, r *http.Request) {
 			www++
 		}
 	}
-	writeJSON(w, map[string]interface{}{"rows": rows, "ok": map[string]int{"yt": yt, "gg": gg, "tg": tg, "www": www}})
+	writeJSON(w, map[string]interface{}{"rows": rows, "running": running, "ok": map[string]int{"yt": yt, "gg": gg, "tg": tg, "www": www}})
+}
+
+// 开机恢复：直接用磁盘上的池重建组，不跑矩阵。
+// 全量矩阵受限速约束要数分钟，开机时跑它等于开局几分钟没有可用池。
+// 池是状态真源，磁盘有就直接用；矩阵只用于“重测刷新”。
+func applyPoolsFromDisk() int {
+	p := loadPools()
+	total := len(p.YT) + len(p.GG) + len(p.TG) + len(p.WW)
+	if total == 0 {
+		return 0
+	}
+	mu.Lock()
+	err := setGroupProxies(p.YT, p.GG, p.TG, p.WW, nil)
+	mu.Unlock()
+	if err != nil {
+		logf("boot restore pools failed: %v", err)
+		return 0
+	}
+	logf("boot restore pools ok yt=%d gg=%d tg=%d www=%d", len(p.YT), len(p.GG), len(p.TG), len(p.WW))
+	return total
 }
 
 func setGroupProxies(yt, gg, tg, www, all []string) error {
@@ -1271,7 +1496,7 @@ func setGroupProxies(yt, gg, tg, www, all []string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(pth("config.yaml"), out, 0644); err != nil {
+	if err := writeFileAtomic(pth("config.yaml"), out, 0644); err != nil {
 		return err
 	}
 	body, _ := json.Marshal(map[string]string{"path": pth("config.yaml")})
@@ -1312,9 +1537,28 @@ func applyMatrix() (map[string]int, error) {
 		if len(out) >= poolFloor {
 			return out
 		}
-		for _, x := range rs {
-			if getSec(x.Name) <= 0 {
+		// 兜底：可用节点不足时从全量节点补，保证池内始终有候选项可切换。
+		// 只补"至少某一个目标能通"的节点——把四站全死的节点补进池，
+		// 会让 keepOrSet 认为"当前节点还在池内"而一直挂在死节点上，必须排除。
+		for _, x := range rows {
+			if getSec(x.Name) > 0 {
+				continue
+			}
+			if x.YT <= 0 && x.GG <= 0 && x.TG <= 0 && x.WW <= 0 {
+				continue
+			}
+			dup := false
+			for _, y := range out {
+				if y == x.Name {
+					dup = true
+					break
+				}
+			}
+			if !dup {
 				out = append(out, x.Name)
+			}
+			if len(out) >= poolFloor {
+				break
 			}
 		}
 		return out
@@ -1394,6 +1638,7 @@ func applyMatrix() (map[string]int, error) {
 	tg = mergePool(shareList, tg)
 	www = mergePool(shareList, www)
 	mu.Lock()
+	snap, snapErr := snapBegin("apply")
 	err := setGroupProxies(yt, gg, tg, www, all)
 	if err == nil {
 		p := loadPools()
@@ -1407,30 +1652,49 @@ func applyMatrix() (map[string]int, error) {
 	}
 	mu.Unlock()
 	if err != nil {
+		if snapErr == nil {
+			snapRollback(snap)
+		}
 		return nil, err
 	}
-	keepOrSet := func(gname, first string, list []string) {
+	// 事务验证：配置写坏 / 组缺失 / 核心不可用，一律整体回退到应用前的快照
+	if verr := txnVerify(); verr != nil {
+		logf("apply verify failed: %v -> rollback", verr)
+		if snapErr == nil {
+			snapRollback(snap)
+		}
+		restartCore()
+		return nil, verr
+	}
+	keepOrSet := func(gname, key, first string, list []string) {
 		cur := groupNow(gname)
 		if cur != "" {
+			inPool := false
 			for _, n := range list {
 				if n == cur {
-					return // 当前节点仍在新池内，保持不动，交给切换器兜底
+					inPool = true
+					break
 				}
+			}
+			// 只在新池内、且对该站点确实可用，才保持不动；
+			// 若它已从可用列表里掉出去，直接换池首，避免挂在死节点上等切换器
+			if inPool && nodeAliveFor(key, cur) {
+				return
 			}
 		}
 		setGroupNow(gname, first)
 	}
 	if len(yt) > 0 {
-		keepOrSet("AUTO-YT", yt[0], yt)
+		keepOrSet("AUTO-YT", "yt", yt[0], yt)
 	}
 	if len(gg) > 0 {
-		keepOrSet("AUTO-GG", gg[0], gg)
+		keepOrSet("AUTO-GG", "gg", gg[0], gg)
 	}
 	if len(tg) > 0 {
-		keepOrSet("AUTO-TG", tg[0], tg)
+		keepOrSet("AUTO-TG", "tg", tg[0], tg)
 	}
 	if len(www) > 0 {
-		keepOrSet("AUTO-WWW", www[0], www)
+		keepOrSet("AUTO-WWW", "www", www[0], www)
 	}
 	logf("matrix applied: yt=%d gg=%d tg=%d www=%d share=%d", len(yt), len(gg), len(tg), len(www), len(shareList))
 	return map[string]int{"yt": len(yt), "gg": len(gg), "tg": len(tg), "www": len(www), "share": len(shareList)}, nil
@@ -1453,6 +1717,7 @@ func afterBuild() {
 }
 
 type Pools struct {
+	V         int            `json:"v"`
 	YT        []string       `json:"yt"`
 	GG        []string       `json:"gg"`
 	TG        []string       `json:"tg"`
@@ -1462,6 +1727,9 @@ type Pools struct {
 	Cursor    int            `json:"cursor"`
 	LastApply string         `json:"last_apply"`
 }
+
+// 状态 schema 版本。改了字段语义就 +1，loadPools 据此判断能否直接使用。
+const poolSchemaV = 2
 
 const poolCap = 8
 
@@ -1473,17 +1741,208 @@ func loadPools() Pools {
 	var p Pools
 	b, err := os.ReadFile(pth("pools.json"))
 	if err == nil {
-		json.Unmarshal(b, &p)
+		if json.Unmarshal(b, &p) != nil {
+			// 真损坏（半截 JSON / 掉电写坏）：留档后回退默认，绝不让坏状态带着跑
+			os.Rename(pth("pools.json"), pth("pools.json.corrupt"))
+			logf("pools.json corrupt (%dB), backed up and reset", len(b))
+			p = Pools{}
+		} else if p.V > 0 && p.V != poolSchemaV {
+			// 已知的旧版本：能读就用，补齐版本号，避免误清用户池
+			logf("pools.json old schema v%d -> v%d", p.V, poolSchemaV)
+		}
 	}
+	p.V = poolSchemaV
 	if p.Fail == nil {
 		p.Fail = map[string]int{}
 	}
 	return p
 }
 
+// 原子写：先写同目录临时文件并 fsync，再 rename 覆盖。
+// 直接 os.WriteFile 是"先截断再写"，Android 上随时可能被 LMK 杀掉或掉电，
+// 122KB 的 config.yaml 一旦写到一半就是半个文件，mihomo 起不来、整模块报废。
+func writeFileAtomic(path string, b []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if _, err := f.Write(b); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, perm); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// ===== 事务层：快照 → 应用 → 验证 → 失败回滚 =====
+// 目的：任何一次改配置/改池如果写坏了、reload 失败、核心起不来，都能自动退回上一份
+// 可用快照，而不是把用户丢在一个半坏的状态里。这是整个稳定性改造的地基。
+
+const snapKeep = 3
+
+var snapFiles = []string{"config.yaml", "pools.json"}
+
+// 保存当前可用状态为快照，返回快照目录
+func snapBegin(tag string) (string, error) {
+	dir := filepath.Join(dataDir, "snap", time.Now().Format("20060102-150405")+"-"+tag)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return "", err
+	}
+	saved := 0
+	for _, f := range snapFiles {
+		b, err := os.ReadFile(pth(f))
+		if err != nil {
+			continue
+		}
+		if err := writeFileAtomic(filepath.Join(dir, f), b, 0644); err != nil {
+			return "", err
+		}
+		saved++
+	}
+	if saved == 0 {
+		return "", fmt.Errorf("nothing to snapshot")
+	}
+	pruneSnaps()
+	return dir, nil
+}
+
+func pruneSnaps() {
+	root := filepath.Join(dataDir, "snap")
+	es, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	var names []string
+	for _, e := range es {
+		if e.IsDir() {
+			names = append(names, e.Name())
+		}
+	}
+	if len(names) <= snapKeep {
+		return
+	}
+	sort.Strings(names)
+	for _, n := range names[:len(names)-snapKeep] {
+		os.RemoveAll(filepath.Join(root, n))
+	}
+}
+
+// 回滚到指定快照；返回错误表示连回滚都没成功（此时需要人工介入，必须响亮记录）
+func snapRollback(dir string) error {
+	if dir == "" {
+		return fmt.Errorf("no snapshot")
+	}
+	var bad []string
+	for _, f := range snapFiles {
+		b, err := os.ReadFile(filepath.Join(dir, f))
+		if err != nil {
+			continue
+		}
+		if err := writeFileAtomic(pth(f), b, 0644); err != nil {
+			bad = append(bad, f)
+		}
+	}
+	if len(bad) > 0 {
+		logf("ROLLBACK FAILED files=%v snap=%s", bad, filepath.Base(dir))
+		return fmt.Errorf("rollback failed: %v", bad)
+	}
+	logf("rollback ok -> %s", filepath.Base(dir))
+	return nil
+}
+
+// 事务验证：改完之后必过的硬指标。任一不过就回滚，不允许静默降级。
+func txnVerify() error {
+	b, err := os.ReadFile(pth("config.yaml"))
+	if err != nil {
+		return fmt.Errorf("config unreadable: %v", err)
+	}
+	var cfg map[string]interface{}
+	if err := yaml.Unmarshal(b, &cfg); err != nil {
+		return fmt.Errorf("config unparsable: %v", err)
+	}
+	gs, ok := cfg["proxy-groups"].([]interface{})
+	if !ok || len(gs) < 4 {
+		return fmt.Errorf("proxy-groups incomplete (%d)", len(gs))
+	}
+	px, ok := cfg["proxies"].([]interface{})
+	if !ok || len(px) == 0 {
+		return fmt.Errorf("proxies empty")
+	}
+	// 核心刚 restartCore 完可能还没监听，给 6 次共约 4 秒的窗口再判定
+	coreOK := false
+	for i := 0; i < 6; i++ {
+		if _, err := ctrl("GET", "/version", nil); err == nil {
+			coreOK = true
+			break
+		}
+		time.Sleep(700 * time.Millisecond)
+	}
+	if !coreOK {
+		return fmt.Errorf("core api down")
+	}
+	return nil
+}
+
+// 开机自愈：config.yaml 不可解析时，从 snap 里最近一份可用快照恢复。
+// 场景是掉电/写完瞬间被杀/存储损坏——原子写已把概率压到极低，但真坏了要能自己爬起来。
+func selfHealOnBoot() {
+	b, err := os.ReadFile(pth("config.yaml"))
+	ok := false
+	if err == nil && len(b) > 0 {
+		var cfg map[string]interface{}
+		if yaml.Unmarshal(b, &cfg) == nil {
+			if gs, g := cfg["proxy-groups"].([]interface{}); g && len(gs) >= 4 {
+				ok = true
+			}
+		}
+	}
+	if ok {
+		return
+	}
+	root := filepath.Join(dataDir, "snap")
+	es, _ := os.ReadDir(root)
+	var names []string
+	for _, e := range es {
+		if e.IsDir() {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(names)))
+	for _, n := range names {
+		sb, rerr := os.ReadFile(filepath.Join(root, n, "config.yaml"))
+		if rerr != nil || len(sb) == 0 {
+			continue
+		}
+		var cfg map[string]interface{}
+		if yaml.Unmarshal(sb, &cfg) != nil {
+			continue
+		}
+		if gs, g := cfg["proxy-groups"].([]interface{}); !g || len(gs) < 4 {
+			continue
+		}
+		if werr := writeFileAtomic(pth("config.yaml"), sb, 0644); werr == nil {
+			logf("boot self-heal: config restored from snap/%s", n)
+			return
+		}
+	}
+	logf("boot self-heal: config unusable and no valid snapshot, will rebuild on next build")
+}
+
 func savePools(p Pools) {
 	b, _ := json.Marshal(p)
-	os.WriteFile(pth("pools.json"), b, 0644)
+	writeFileAtomic(pth("pools.json"), b, 0644)
 }
 
 func nodeDelays() map[string]int {
@@ -1729,6 +2188,7 @@ func setGroupNow(group, node string) error {
 }
 
 var lastSwitch time.Time
+var lastFastSwitch time.Time
 
 func pickLive(exclude []string) []string {
 	type nd struct {
@@ -1767,21 +2227,105 @@ func pickLive(exclude []string) []string {
 	return out
 }
 
-func switcherTick() {
-	if time.Since(lastSwitch) < 60*time.Second {
-		return
+// 池内候选全死时的最后一道兜底：从最近一次全量矩阵里挑该站点最快的活节点，
+// 实测确认后吸进池并返回。没有这一步，池子就是个封闭自循环——
+// 移动网络下节点大面积失效时四池会整体空转，切换器永远切不出去。
+func expandFromAll(key, url, now string, slowMS int) (string, int) {
+	lastRowsMu.Lock()
+	rows := append([]MatrixRow{}, lastRows...)
+	lastRowsMu.Unlock()
+	cand := make([]MatrixRow, 0, len(rows))
+	for _, x := range rows {
+		if x.Name == now || rowDelay(x, key) <= 0 {
+			continue
+		}
+		cand = append(cand, x)
 	}
+	sort.Slice(cand, func(i, j int) bool {
+		return rowDelay(cand[i], key) < rowDelay(cand[j], key)
+	})
+	if len(cand) > 12 {
+		cand = cand[:12]
+	}
+	if len(cand) == 0 {
+		// 冷启动兜底：aeui 刚重启时 lastRows 为空，扩池会直接失效，
+		// 池内节点一旦全死就得等到下一次全量矩阵（可能几小时）。
+		// 这里改用 mihomo API 的实时节点延迟做粗筛，取最快的 40 个逐个实测。
+		type kv struct {
+			n string
+			d int
+		}
+		var ks []kv
+		for n, d := range nodeDelays() {
+			if n == now || d <= 0 {
+				continue
+			}
+			ks = append(ks, kv{n, d})
+		}
+		sort.Slice(ks, func(i, j int) bool { return ks[i].d < ks[j].d })
+		if len(ks) > 40 {
+			ks = ks[:40]
+		}
+		for _, x := range ks {
+			cand = append(cand, MatrixRow{Name: x.n, YT: x.d, GG: x.d, TG: x.d, WW: x.d})
+		}
+		if len(cand) > 0 {
+			logf("expand %s: lastRows empty, fallback to live delays (%d cand)", key, len(cand))
+		}
+	}
+	for _, x := range cand {
+		dd := probeNodeURLForce(x.Name, url)
+		if dd <= 0 || dd > slowMS {
+			continue
+		}
+		// 吸进对应池，让后续轮换有候选，不再每次靠扩池
+		p := loadPools()
+		var list *[]string
+		switch key {
+		case "yt":
+			list = &p.YT
+		case "gg":
+			list = &p.GG
+		case "tg":
+			list = &p.TG
+		default:
+			list = &p.WW
+		}
+		dup := false
+		for _, m := range *list {
+			if m == x.Name {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			*list = append(*list, x.Name)
+			if len(*list) > poolCap {
+				*list = (*list)[:poolCap]
+			}
+			savePools(p)
+		}
+		logf("expand %s: pool exhausted -> %s(%d)", key, x.Name, dd)
+		return x.Name, dd
+	}
+	return "", 0
+}
+
+func switcherTick() {
+	// 不因矩阵在跑而停摆：令牌桶已把总速率压住，叠加不会超限；
+	// 但切换器停了会导致当前节点死了没人切，直接断网。
 	p := loadPools()
 	type gspec struct {
 		name string
+		key  string
 		url  string
 		pool []string
 	}
 	groups := []gspec{
-		{"AUTO-YT", urlYT, p.YT},
-		{"AUTO-GG", testURL, p.GG},
-		{"AUTO-TG", urlTG, p.TG},
-		{"AUTO-WWW", urlWWW, p.WW},
+		{"AUTO-YT", "yt", urlYT, p.YT},
+		{"AUTO-GG", "gg", testURL, p.GG},
+		{"AUTO-TG", "tg", urlTG, p.TG},
+		{"AUTO-WWW", "www", urlWWW, p.WW},
 	}
 	for _, g := range groups {
 		now := groupNow(g.name)
@@ -1801,6 +2345,28 @@ func switcherTick() {
 			}
 		}
 		if !bad {
+			swStreakMu.Lock()
+			delete(swStreak, g.name)
+			swStreakMu.Unlock()
+			continue
+		}
+		// 连续失败第 2 次才真正切换：单次失败只记账，不动当前节点。
+		swStreakMu.Lock()
+		swStreak[g.name]++
+		streak := swStreak[g.name]
+		swStreakMu.Unlock()
+		if streak < 2 {
+			logf("hold %s: %s d=%d streak=%d", g.name, now, d, streak)
+			continue
+		}
+		// 完全不通（d<=0 或测速顶到 3s 超时上限）走快速通道：15 秒即可换，
+		// 不因 60 秒节流把用户卡在死节点上
+		if d <= 0 || d >= 3000 {
+			if time.Since(lastFastSwitch) < 15*time.Second {
+				continue
+			}
+			lastFastSwitch = time.Now()
+		} else if time.Since(lastSwitch) < 60*time.Second {
 			continue
 		}
 		best, bestD := "", 0
@@ -1825,12 +2391,19 @@ func switcherTick() {
 				}
 			}
 		}
+		// 池内全死：扩池到全网活节点，避免池子空转卡死
+		if best == "" {
+			best, bestD = expandFromAll(g.key, g.url, now, slowMS)
+		}
 		if best == "" {
 			continue
 		}
 		if d <= 0 || d > slowMS || bestD*100 < d*70 {
 			if err := setGroupNow(g.name, best); err == nil {
 				lastSwitch = time.Now()
+				swStreakMu.Lock()
+				delete(swStreak, g.name)
+				swStreakMu.Unlock()
 				logf("switch %s: %s(%d) -> %s(%d)", g.name, now, d, best, bestD)
 			}
 		}
@@ -2089,13 +2662,21 @@ func toggleHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	json.NewDecoder(r.Body).Decode(&req)
 	os.MkdirAll(filepath.Dir(disabledF), 0755)
+	guardSh := filepath.Join(dataDir, "guard.sh")
 	if req.On {
 		os.Remove(disabledF)
 		restartCore()
+		// 规则由 guard 统一维护，这里调它的一次性子命令重建，避免 Go 侧再抄一份规则
+		go func() {
+			time.Sleep(1500 * time.Millisecond)
+			exec.Command("sh", guardSh, "apply").Run()
+		}()
 	} else {
-		os.WriteFile(disabledF, []byte("1"), 0644)
+		writeFileAtomic(disabledF, []byte("1"), 0644)
 		exec.Command("sh", "-c", "pkill -x mihomo").Run()
-		exec.Command("sh", "-c", "iptables -t nat -D OUTPUT -j AE_OUT 2>/dev/null; iptables -t nat -F AE_OUT 2>/dev/null; iptables -t nat -X AE_OUT 2>/dev/null; iptables -D OUTPUT -j AE_QUIC 2>/dev/null; iptables -F AE_QUIC 2>/dev/null; iptables -X AE_QUIC 2>/dev/null").Run()
+		// 必须立即清规则：mihomo 已停还留着 REDIRECT 的话，国内站会变成 0.00x 秒秒失败，
+		// 用户要的"关掉就能恢复上网"就失效了。IPv6 那条 AE6_OUT 尤其不能漏。
+		exec.Command("sh", guardSh, "clear").Run()
 	}
 	writeJSON(w, map[string]interface{}{"ok": true})
 }
@@ -2148,7 +2729,7 @@ func loadFailTs() {
 
 func saveFailTs() {
 	b, _ := json.Marshal(failTs)
-	os.WriteFile(pth(failTSPath), b, 0644)
+	writeFileAtomic(pth(failTSPath), b, 0644)
 }
 
 func expireFail() {
@@ -2286,7 +2867,7 @@ func saveRuleFile(rel string, set map[string]bool, suffix string) {
 	failMu.Unlock()
 	if len(names) == 0 {
 		os.MkdirAll(filepath.Dir(pth(rel)), 0755)
-		os.WriteFile(pth(rel), []byte("payload: []\n"), 0644)
+		writeFileAtomic(pth(rel), []byte("payload: []\n"), 0644)
 		return
 	}
 	if len(names) > 800 {
@@ -2299,7 +2880,28 @@ func saveRuleFile(rel string, set map[string]bool, suffix string) {
 		sb.WriteString("  - \"" + n + suffix + "\"\n")
 	}
 	os.MkdirAll(filepath.Dir(pth(rel)), 0755)
-	os.WriteFile(pth(rel), []byte(sb.String()), 0644)
+	writeFileAtomic(pth(rel), []byte(sb.String()), 0644)
+}
+
+// 国内站点后缀：这些域名直连失败也不学进代理池，避免把国内流量整体推上代理
+var cnHostSuffix = []string{
+	".cn", ".baidu.com", ".qq.com", ".weixin.qq.com", ".tencent.com", ".gtimg.cn",
+	".taobao.com", ".tmall.com", ".alicdn.com", ".aliyun.com", ".alipay.com", ".tbcdn.cn",
+	".jd.com", ".360buyimg.com", ".bilibili.com", ".hdslb.com", ".douyin.com", ".bytedance.com",
+	".snssdk.com", ".amemv.com", ".heytapmobi.com", ".heytapdownload.com", ".allawntech.com",
+	".xiaomi.com", ".mi.com", ".huawei.com", ".hicloud.com", ".meituan.com", ".dianping.com",
+	".163.com", ".126.net", ".sina.com.cn", ".weibo.com", ".zhihu.com", ".kuaishou.com",
+	".iqiyi.com", ".youku.com", ".ctrip.com", ".12306.cn", ".amap.com", ".autonavi.com",
+}
+
+func isCNHost(host string) bool {
+	h := strings.ToLower(host)
+	for _, s := range cnHostSuffix {
+		if strings.HasSuffix(h, s) {
+			return true
+		}
+	}
+	return false
 }
 
 func learnLoop() {
@@ -2340,6 +2942,10 @@ func learnLoop() {
 			if !strings.Contains(line, "dial DIRECT") || !strings.Contains(line, "error:") {
 				continue
 			}
+			// DNS 故障不是"直连不通"：学进代理后节点同样解析失败，会把国内站永久推到代理上打死
+			if strings.Contains(line, "dns resolve failed") {
+				continue
+			}
 			i := strings.Index(line, " --> ")
 			if i < 0 {
 				continue
@@ -2370,7 +2976,7 @@ func learnLoop() {
 				continue
 			}
 			failMu.Lock()
-			if !failSet[host] {
+			if !isCNHost(host) && !failSet[host] {
 				failSet[host] = true
 				failTs[host] = time.Now().Unix()
 				changed = true
@@ -2559,9 +3165,10 @@ func verifyLoop() {
 func main() {
 	os.MkdirAll(pth("run"), 0755)
 	os.MkdirAll(pth("rules"), 0755)
+	selfHealOnBoot()
 	for _, f := range []string{failRules, failIPRules, okRules, okIPRules} {
 		if _, err := os.Stat(pth(f)); err != nil {
-			os.WriteFile(pth(f), []byte("payload: []\n"), 0644)
+			writeFileAtomic(pth(f), []byte("payload: []\n"), 0644)
 		}
 	}
 	go learnLoop()
@@ -2573,24 +3180,34 @@ func main() {
 	go switcherLoop()
 	go func() {
 		time.Sleep(10 * time.Second)
-		if _, err := applyMatrix(); err != nil {
-			logf("boot matrix skipped: %v", err)
+		// 开机先用磁盘池恢复（状态真源），不跑全量矩阵
+		if n := applyPoolsFromDisk(); n == 0 {
+			logf("boot pools empty, waiting for lazy build")
 		}
 	}()
-	http.HandleFunc("/api/state", stateHandler)
-	http.HandleFunc("/api/sub", subHandler)
-	http.HandleFunc("/api/build", buildHandler)
-	http.HandleFunc("/api/delay", delayHandler)
-	http.HandleFunc("/api/toggle", toggleHandler)
-	http.HandleFunc("/api/egress", egressHandler)
-	http.HandleFunc("/api/auto", autoHandler)
-	http.HandleFunc("/api/matrix", matrixHandler)
-	http.HandleFunc("/api/apply", applyHandler)
-	http.HandleFunc("/api/conn", connHandler)
-	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+	nc := func(h http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+			w.Header().Set("Pragma", "no-cache")
+			w.Header().Set("Expires", "0")
+			h(w, r)
+		}
+	}
+	http.HandleFunc("/api/state", nc(stateHandler))
+	http.HandleFunc("/api/sub", nc(subHandler))
+	http.HandleFunc("/api/build", nc(buildHandler))
+	http.HandleFunc("/api/delay", nc(delayHandler))
+	http.HandleFunc("/api/toggle", nc(toggleHandler))
+	http.HandleFunc("/api/egress", nc(egressHandler))
+	http.HandleFunc("/api/auto", nc(autoHandler))
+	http.HandleFunc("/api/matrix", nc(matrixHandler))
+	http.HandleFunc("/api/apply", nc(applyHandler))
+	http.HandleFunc("/api/conn", nc(connHandler))
+	http.HandleFunc("/api/pick", nc(pickHandler))
+	http.HandleFunc("/", nc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := pageFS.ReadFile("page.html")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Write(b)
-	})
+	}))
 	http.ListenAndServe(uiAddr, nil)
 }
