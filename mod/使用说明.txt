@@ -82,7 +82,8 @@ QUIC / UDP 443
 - 默认按流量从大到小排前 25 条，锁屏后台流量、走节点的 App 都能一眼看到
 
 操作入口
-面具 / KSU 模块页点「操作」，系统浏览器打开 http://127.0.0.1:8080/。
+桌面「DirectFirst」图标直接打开控制台，不经过浏览器；
+面具 / KSU 模块页点「操作」拉起的是同一个控制台。
 
 文件位置
 /data/adb/autoegress/ 下：config.yaml、pools.json（固定池状态）、subs.json（订阅）、

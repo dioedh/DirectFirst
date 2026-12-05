@@ -9,13 +9,38 @@ log() { echo "$(date '+%m-%d %H:%M:%S') $*" >> $LOG; }
 
 # 单实例锁：外哨兵、UI 总开关、手动拉起三条路径都可能启动 guard，
 # 多实例会互相删/插 iptables 链，造成规则抖动。这里以 pid 文件为准做强互斥。
+#
+# 锁必须校验"那个 pid 到底是不是 guard"：pid 会被系统复用，只做 kill -0
+# 会把别的进程当成自己，于是 guard 永远启动不了（实测 3544 被复用后整机规则全丢）。
+is_guard() {
+  gp=$1
+  [ -n "$gp" ] || return 1
+  [ -r "/proc/$gp/cmdline" ] || return 1
+  # 身份只有一种形态：`sh <...>/guard.sh run`。
+  # 不看"cmdline 字符串以 guard.sh 结尾"，因为 `sh -c '... guard.sh'` 这种包装进程
+  # 拼起来同样以它收尾，会被当成 guard，锁就永久指向假目标（实测 pid 2422）。
+  gn=$(tr -cd '\000' < "/proc/$gp/cmdline" 2>/dev/null | wc -c)
+  [ "$gn" = "3" ] || return 1
+  ga=$(tr '\000' '\n' < "/proc/$gp/cmdline" 2>/dev/null | sed -n '2p')
+  gb=$(tr '\000' '\n' < "/proc/$gp/cmdline" 2>/dev/null | sed -n '3p')
+  [ "$gb" = "run" ] || return 1
+  case "$ga" in
+    */guard.sh|./guard.sh|guard.sh) return 0 ;;
+  esac
+  return 1
+}
+
+# 别让系统在内存紧张时优先杀我们，规则一丢整机就"断网"
+echo -1000 > /proc/self/oom_score_adj 2>/dev/null
+
 PIDF=$DATA/run/guard.pid
 if [ -f "$PIDF" ]; then
   OPID=$(cat "$PIDF" 2>/dev/null)
-  if [ -n "$OPID" ] && [ "$OPID" != "$$" ] && kill -0 "$OPID" 2>/dev/null; then
+  if [ -n "$OPID" ] && [ "$OPID" != "$$" ] && is_guard "$OPID"; then
     log "guard dup blocked: existing pid=$OPID, this=$$ exit"
     exit 0
   fi
+  log "guard stale lock: pid=$OPID 不是 guard，清掉重建"
 fi
 echo $$ > "$PIDF"
 trap 'rm -f "$PIDF"' EXIT
@@ -239,6 +264,12 @@ case "$1" in
     ;;
 esac
 
+# 常驻态只认 run 标记。被别的入口以老方式（sh guard.sh）拉起时，
+# 就地换成唯一形态重新执行，不再维护"带不带 run 都能当守护"的分支。
+if [ "$1" != "run" ]; then
+  exec sh "$DATA/guard.sh" run
+fi
+
 i=0
 while [ $i -lt 90 ]; do
   [ "$(getprop sys.boot_completed)" = "1" ] && break
@@ -251,6 +282,31 @@ apply_rules
 dns_prio
 start_ui
 log "guard up"
+
+# guard 与 outer 互为兜底：outer 负责拉起 guard，guard 也顺手看护 outer，
+# 否则一个被系统杀掉后另一个也死，就再没人重建规则（实测整机"断网"就是这个）。
+keep_outer() {
+  # argv 判定：只认 `sh <...>/outer.sh run`，包装进程冒充不了
+  opid=$(pgrep -f 'outer\.sh run$' 2>/dev/null | head -1)
+  if [ -n "$opid" ] && is_outer "$opid"; then return 0; fi
+  [ -x "$DATA/outer.sh" ] || return 0
+  setsid sh "$DATA/outer.sh" run >/dev/null 2>&1 < /dev/null &
+  log "guard: outer 不在，已拉起"
+}
+
+# outer 的身份校验与 is_guard 同构：argv 必须正好是 `sh <...>/outer.sh [run]`
+is_outer() {
+  op=$1
+  [ -n "$op" ] || return 1
+  [ -r "/proc/$op/cmdline" ] || return 1
+  on=$(tr -cd '\000' < "/proc/$op/cmdline" 2>/dev/null | wc -c)
+  [ "$on" -ge 2 ] && [ "$on" -le 3 ] || return 1
+  oa=$(tr '\000' '\n' < "/proc/$op/cmdline" 2>/dev/null | sed -n '2p')
+  case "$oa" in
+    */outer.sh|./outer.sh|outer.sh|*zz-autoegress-guard.sh) return 0 ;;
+  esac
+  return 1
+}
 
 ifstate() {
   # Android 的默认路由放在 per-network 表（table wlan0 / table rmnet_data1），
@@ -292,6 +348,10 @@ while true; do
   tick=$((tick+1))
   if [ $tick -ge 10 ]; then
     tick=0
+    keep_outer
+    # 锁文件自愈：pid 文件被清掉/内容被改后，锁就形同虚设，下一轮会冒出第二个 guard。
+    # 每轮对一次，比等它打架再收拾便宜。
+    [ "$(cat "$PIDF" 2>/dev/null)" = "$$" ] || { echo $$ > "$PIDF"; log "pidfile 自愈: 重写为 $$"; }
     pgrep -x aeui >/dev/null || start_ui
     if pgrep -x mihomo >/dev/null; then
       core_port_ok || { log "core up but 7892 dead, restart"; start_core; }

@@ -1,17 +1,13 @@
-# 本地运行产物
+# 运行数据与本地临时文件
 *.zip
 *.log
+ui/aeui
+mod/bin/aeui
+mod/bin/mihomo
+mod/Country.mmdb
+mod/geoip.db
+mod/geosite.dat
 __pycache__/
 subcheck/
 subs/
 *.tmp
-# 运行数据（含节点/订阅，绝不入库）
-subs.json
-pools.json
-nodeSec.json
-config.yaml.bak
-# 大二进制只走 Releases，不入 git
-mod/bin/
-mod/Country.mmdb
-mod/geoip.db
-mod/geosite.dat

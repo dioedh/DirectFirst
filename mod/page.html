@@ -32,6 +32,10 @@ button:disabled{opacity:.45}
 .sub .nm{font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sub .ln{font-size:12px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sub .cnt{font-size:12px;color:var(--dim);white-space:nowrap}
+.sub .zb{color:var(--bad);font-size:12px;font-weight:600}
+.sect{font-size:12px;color:var(--dim);margin:14px 0 2px;font-weight:600;letter-spacing:.5px}
+.kindrow{display:flex;gap:18px;font-size:13px;color:var(--tx)}
+.kindrow label{display:flex;align-items:center;gap:6px}
 .sub button{flex:0 0 auto;min-width:56px;padding:6px 10px;font-size:13px}
 .add{display:flex;flex-direction:column;gap:8px;margin-top:12px}
 .add input{background:#0d1117;border:1px solid var(--line);border-radius:8px;color:var(--tx);padding:9px 10px;font-size:14px;font-family:inherit}
@@ -78,6 +82,46 @@ select{background:#0d1117;border:1px solid var(--line);border-radius:8px;color:v
 .page.active{display:block}
 .back{display:flex;align-items:center;gap:8px;margin-bottom:12px;color:var(--dim);font-size:14px;cursor:pointer;padding:2px 0}
 .back .ar{font-size:16px}
+
+/* 订阅设置面板 */
+.mask{position:fixed;inset:0;background:rgba(0,0,0,.62);opacity:0;pointer-events:none;transition:.2s;z-index:40}
+.mask.show{opacity:1;pointer-events:auto}
+.sheet{position:fixed;left:0;right:0;bottom:0;max-width:640px;margin:0 auto;background:var(--card);border-top:1px solid var(--line);border-radius:16px 16px 0 0;padding:14px 16px calc(18px + env(safe-area-inset-bottom));transform:translateY(105%);transition:.24s;z-index:41;max-height:88vh;overflow:auto}
+.sheet.show{transform:translateY(0)}
+.sh-h{display:flex;justify-content:space-between;align-items:center;font-size:16px;margin-bottom:6px}
+.sh-h .t2{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-right:10px}
+.sh-x{color:var(--dim);font-size:17px;padding:2px 6px;flex:0 0 auto}
+.sheet label{display:block;font-size:12px;color:var(--dim);margin:12px 0 4px}
+.sheet input,.sheet textarea{width:100%;background:#0d1117;border:1px solid var(--line);border-radius:8px;color:var(--tx);padding:9px 10px;font-size:14px;font-family:inherit;resize:vertical}
+.sh-btns{display:flex;gap:8px;margin-top:10px}
+.sh-btns button{flex:1}
+.ss-info{font-size:12px;color:var(--dim);margin-top:12px;line-height:1.8;padding:10px;background:#0d1117;border:1px solid #21262d;border-radius:8px;word-break:break-all}
+.ss-info b{color:var(--tx);font-weight:500}
+.ss-nodes-h{display:flex;justify-content:space-between;align-items:center;margin-top:14px;font-size:13px;color:var(--dim)}
+.ss-nodes{max-height:32vh;overflow:auto;margin-top:8px;border:1px solid #21262d;border-radius:8px;background:#0d1117}
+.ss-nodes .sn{display:flex;justify-content:space-between;gap:10px;padding:7px 10px;font-size:12px;border-bottom:1px solid #1b2028}
+.ss-nodes .sn:last-child{border-bottom:0}
+.ss-nodes .sn .a1{color:var(--tx);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ss-nodes .sn .a2{color:var(--dim);white-space:nowrap;flex:0 0 auto}
+.ss-nodes .empty{padding:10px}
+.sheet input#ssFilter{margin-top:8px}
+
+/* 一键重拉进度 */
+.rvbar{margin-top:10px;font-size:12px;color:var(--dim)}
+.rvtx{margin-bottom:6px;line-height:1.6}
+.rvtx b{color:var(--tx);font-weight:500}
+.rvp{height:6px;background:#21262d;border-radius:99px;overflow:hidden}
+.rvp i{display:block;height:100%;width:0;background:var(--acc);transition:.4s}
+/* 常驻任务进度列表 */
+.rvlog{margin-top:10px;border-top:1px solid #1e242c;padding-top:8px;max-height:168px;overflow-y:auto}
+.rvlog .lgi{display:flex;gap:8px;font-size:11.5px;line-height:1.65;color:var(--dim);font-family:ui-monospace,Consolas,monospace}
+.rvlog .lgi .tm{color:#5b6472;flex:0 0 58px}
+.rvlog .lgi .ms{flex:1;word-break:break-all}
+.rvlog .lgi.ok .ms{color:var(--ok)}
+.rvlog .lgi.bad .ms{color:var(--bad)}
+/* 导出 */
+.expbox{display:flex;align-items:center;justify-content:space-between;margin-top:8px;font-size:13px}
+.exppath{font-size:11px;color:var(--dim);word-break:break-all;margin-top:6px;line-height:1.6}
 </style>
 </head>
 <body>
@@ -108,6 +152,11 @@ select{background:#0d1117;border:1px solid var(--line);border-radius:8px;color:v
         <button onclick="testEgress()">测试出口</button>
         <button onclick="speedtest()">测速</button>
       </div>
+      <div class="btns">
+        <button class="primary" id="rvBtn" onclick="revive()">全量测速（重排四池）</button>
+      </div>
+      <div id="rvLog" class="rvlog"></div>
+      <div id="rvBar" class="rvbar" style="display:none"></div>
     </section>
 
     <section class="card" style="padding:6px 14px">
@@ -130,7 +179,8 @@ select{background:#0d1117;border:1px solid var(--line);border-radius:8px;color:v
 
     <section class="card">
       <div class="row"><span>作者</span><b>Delete&amp;</b></div>
-      <div class="row"><span>开源仓库</span><b><a href="https://github.com/dioedh/DirectFirst" target="_blank" rel="noopener">dioedh/DirectFirst</a></b></div>
+      <div class="row"><span>开源仓库</span><b><a href="javascript:void 0" onclick="copyRepo()" style="text-decoration:none">dioedh/DirectFirst</a></b></div>
+      <div class="sect">点仓库名复制地址（不再调用系统浏览器）</div>
     </section>
   </div>
 
@@ -138,14 +188,30 @@ select{background:#0d1117;border:1px solid var(--line);border-radius:8px;color:v
   <div id="pg-subs" class="page">
     <div class="back" onclick="go('home')"><span class="ar">‹</span> 返回</div>
     <section class="card">
-      <h2>订阅 <small id="subHint"></small></h2>
+      <h2>自动更新订阅 <small id="subHint"></small></h2>
+      <div class="sect">整份覆盖：每次拉取都用新内容替换，适合标准订阅</div>
       <div id="subs"><div class="empty">还没有订阅</div></div>
       <div class="add">
         <input id="sname" placeholder="备注（可空）">
         <input id="surl" placeholder="订阅链接 https://..." autocapitalize=off autocorrect=off spellcheck=false>
-        <button class="primary" onclick="addSub()">添加订阅</button>
+        <button class="primary" onclick="addSub('auto')">添加到自动更新</button>
       </div>
-      <div class="btns"><button class="primary" onclick="build()">立即更新订阅</button></div>
+    </section>
+
+    <section class="card">
+      <h2>每日文件订阅 <small id="subDailyHint"></small></h2>
+      <div class="sect">按天存快照，最近 7 天合并；旧节点测速还能用就一直留着，连续 2 轮全灭才标 ⛔</div>
+      <div id="subsDaily"><div class="empty">还没有订阅</div></div>
+      <div class="add">
+        <input id="dname" placeholder="备注（可空）">
+        <input id="durl" placeholder="链接可带 {DATE}，也可填固定链接" autocapitalize=off autocorrect=off spellcheck=false>
+        <button class="primary" onclick="addSub('daily')">添加到每日文件</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>订阅操作</h2>
+      <div class="btns"><button class="primary" onclick="build()">立即更新订阅</button><button onclick="cleanZombie()">清理已标记</button></div>
       <div class="auto-row">
         <label class="sw"><input type="checkbox" id="autoOn" onchange="setAuto()"><span>自动更新订阅</span></label>
         <div class="hrs">
@@ -153,6 +219,16 @@ select{background:#0d1117;border:1px solid var(--line);border-radius:8px;color:v
         </div>
       </div>
       <div class="empty" id="autoHint" style="margin-top:6px"></div>
+
+      <div style="border-top:1px solid #1e242c;margin-top:12px;padding-top:10px">
+        <div class="btns" style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="primary" onclick="doExport()">导出订阅</button>
+          <button onclick="pickImport()">导入订阅（选文件）</button>
+        </div>
+        <input type="file" id="impFile" accept=".txt,.yaml,.yml,.json,text/*" style="display:none" onchange="doImport()">
+        <div class="expbox" style="color:var(--dim);font-size:11.5px;display:block">导出会弹出系统「保存到」，位置你自己选；导入会打开文件管理器，选 txt 清单，重复的自动跳过。</div>
+        <div class="exppath" id="expPath"></div>
+      </div>
     </section>
   </div>
 
@@ -184,10 +260,35 @@ select{background:#0d1117;border:1px solid var(--line);border-radius:8px;color:v
   <div id="pg-conn" class="page">
     <div class="back" onclick="go('home')"><span class="ar">‹</span> 返回</div>
     <section class="card">
-      <h2>实时连接 <small id="connHint">点击刷新</small></h2>
-      <div class="btns"><button class="primary" onclick="loadConn()">刷新连接</button></div>
-      <div id="conns" class="nodes"><div class="empty">点上方按钮查看当前连接</div></div>
+      <h2>实时连接 <small id="connHint">自动刷新中 · 每 3 秒</small></h2>
+      <div class="btns">
+        <button onclick="loadConn(1)">立即刷新</button>
+        <button onclick="clearConnLog()">清空日志</button>
+      </div>
+      <div id="conns" class="nodes"><div class="empty">等待连接记录…（新连接会自动追加到这里）</div></div>
     </section>
+  </div>
+</div>
+<div id="submask" class="mask" onclick="closeSubSet()"></div>
+<div id="subset" class="sheet">
+  <div class="sh-h"><span class="t2" id="ssTitle">订阅设置</span><span class="sh-x" onclick="closeSubSet()">✕</span></div>
+  <label>订阅名称</label>
+  <input id="ssName" placeholder="给这条订阅起个名字">
+  <label>订阅链接</label>
+  <textarea id="ssUrl" rows="3" placeholder="https://..."></textarea>
+  <div class="ss-info" id="ssInfo"></div>
+  <div class="ss-nodes-h"><span>这条订阅拉到的节点</span><small id="ssNCount"></small></div>
+  <input id="ssFilter" placeholder="筛选节点名或地址" oninput="filterSubNodes()">
+  <div id="ssNodes" class="ss-nodes"><div class="empty">加载中…</div></div>
+  <div class="sh-btns">
+    <button class="primary" onclick="saveSubSet()">保存</button>
+  </div>
+  <div class="sh-btns">
+    <button onclick="copySubUrl()">复制链接</button>
+  </div>
+  <div class="sh-btns">
+    <button id="ssTgl" onclick="toggleSubSet()">停用订阅</button>
+    <button class="danger" onclick="delSubSet()">删除订阅</button>
   </div>
 </div>
 <div id="toast" class="toast"></div>
@@ -199,20 +300,27 @@ let curPage='home';
 
 function toast(t){const e=document.getElementById('toast');e.textContent=t;e.classList.add('show');clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove('show'),2200);}
 function setBadge(on){const b=document.getElementById('badge');b.textContent=on?'运行中':'已停用';b.className='badge '+(on?'on':'off');}
-function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 
-function go(p){
+function go(p,noPush){
   curPage=p;
   document.querySelectorAll('.page').forEach(el=>el.classList.remove('active'));
   const el=document.getElementById('pg-'+(p==='home'?'home':p));
   if(el)el.classList.add('active');
-  if(p==='conn')loadConn();
+  if(p==='conn')startConnPoll();else stopConnPoll();
   if(p==='nodes')renderNodes();
   if(p==='pools')renderPools();
   if(p==='status')renderSys();
   if(p==='subs')renderSubs();
   window.scrollTo(0,0);
+  // 进栈，让系统返回键能回到上一页而不是直接退出
+  if(!noPush && location.hash!=='#'+p){ try{history.pushState({p:p},'','#'+p);}catch(e){} }
 }
+window.addEventListener('popstate',function(e){
+  const p=(e.state&&e.state.p)||(location.hash||'').replace('#','')||'home';
+  go(p,true);
+});
+try{history.replaceState({p:curPage},'','#'+curPage);}catch(e){}
 
 async function api(path,opt){
   const r=await fetch(path,opt||{});
@@ -227,7 +335,9 @@ async function load(){
     document.getElementById('cur').textContent=state.current||'-';
     document.getElementById('delay').textContent=state.delay?state.delay+' ms':'-';
     document.getElementById('total').textContent=state.total||0;
-    renderMaster();renderHome();renderSubs();renderNodes();renderAuto();renderSys();renderPools();
+    renderMaster();renderHome();renderSubs();renderNodes();renderAuto();renderSys();renderPools();renderRvLog();
+    const rv=state.revive||{};
+    if(rv.on&&!rvTimer){rvRender(rv);document.getElementById('rvBtn').disabled=true;pollRevive();}
   }catch(e){toast('读取状态失败');}
 }
 
@@ -237,11 +347,20 @@ function renderMaster(){
   document.getElementById('masterHint').textContent=state.running?'已启用：无法直连的流量走代理池':'已停用：所有流量直连，代理规则已撤销';
 }
 
+/* 电源状态：active 亮屏全速 / sleep 关屏降频 */
+const STAGE_TXT={active:'亮屏 · 全速',sleep:'关屏 · 降频（60 秒一探）'};
+function fmtSec(s){
+  s=parseInt(s||0,10);
+  if(s<60)return s+' 秒';
+  if(s<3600)return Math.floor(s/60)+' 分 '+(s%60)+' 秒';
+  return Math.floor(s/3600)+' 时 '+Math.floor(s%3600/60)+' 分';
+}
+
 function renderHome(){
   const subs=state.subs||[],nodes=state.nodes||[];
   document.getElementById('enSubs').textContent=(subs.length||0)+' 条订阅'+(state.auto&&state.auto.on?' · 自动更新开':' · 自动更新关');
   document.getElementById('enNodes').textContent=(nodes.length||0)+' 个节点'+(state.delay?(' · 当前 '+state.delay+'ms'):'');
-  const sys=state.sleep?'休眠中，后台探测已暂停':'正常'+(state.guard&&state.guard.alive?' · 守护在线':'');
+  const sys=state.sleep?('休眠中 · '+(state.stage||'')+' · 已 '+fmtSec(state.stage_sec)):'正常'+(state.guard&&state.guard.alive?' · 守护在线':'');
   document.getElementById('enStatus').textContent=sys;
   const pl=state.pools||{};
   document.getElementById('enPools').textContent=
@@ -252,14 +371,15 @@ function renderHome(){
 function renderSys(){
   const p=state.probe||{},c=state.cool||{},pl=state.pools||{},f=state.fail||{};
   const bad=(p.samples&&p.fail)?Math.round(p.fail*100/p.samples):0;
-  document.getElementById('sysHint').textContent=state.sleep?'休眠中':'正常';
+  document.getElementById('sysHint').textContent=state.sleep?(STAGE_TXT[state.stage]||'休眠中'):'正常';
   const sh=state.share||[], g=state.guard||{};
-  const full=(pl.yt||0)>=8&&(pl.gg||0)>=8&&(pl.tg||0)>=8&&(pl.www||0)>=8;
+  const full=(pl.yt||0)>=5&&(pl.gg||0)>=5&&(pl.tg||0)>=5&&(pl.www||0)>=5;
   const rows=[
     ['固定池', 'YouTube '+ (pl.yt||0) +' · Google '+ (pl.gg||0) +' · Telegram '+ (pl.tg||0) +' · 通用 '+ (pl.www||0)],
     ['当前节点', (pl.yt_now||'-') +' / '+ (pl.gg_now||'-') +' / '+ (pl.tg_now||'-') +' / '+ (pl.www_now||'-')],
     ['共享核心', (sh.length||0) +' 个'+(sh.length?('：'+sh.join(', ')):'（暂无多站兼优节点）')],
-    ['补池节奏', full?'四池已满，静默 10 分钟':(state.sleep?'设备休眠，已暂停':'池未满，按需补测')],
+    ['电源状态', (STAGE_TXT[state.stage]||'未知')+' · 已 '+fmtSec(state.stage_sec)],
+    ['补池节奏', full?'四池已满，静默 10 分钟':'池未满，按需补测（关屏也照补）'],
     ['探测速率', (p.rate||0) +' 个/秒 · 突发上限 '+ (p.burst||0)],
     ['退避倍数', (p.factor||1) +' 倍'+((p.factor||1)>1?'（失败率偏高，已自动放慢）':'')],
     ['探测样本', (p.samples||0) +' 次 · 失败 '+ (p.fail||0) +' 次（'+ bad +'%）'],
@@ -277,6 +397,92 @@ function renderAuto(){
   document.getElementById('autoHint').textContent=(a.last?('上次自动更新：'+a.last):'尚未自动更新过')+(state.sleep?' · 设备休眠，已暂停后台探测':'');
 }
 
+/* 常驻任务进度列表：最近 12 条，最新在下 */
+function renderRvLog(){
+  const box=document.getElementById('rvLog');
+  if(!box)return;
+  const list=(state.rvlog||[]).slice(-12);
+  if(!list.length){box.innerHTML='';return;}
+  box.innerHTML=list.map(x=>{
+    const cls=x.stage==='done'?'ok':(x.stage==='fail'?'bad':'');
+    return `<div class="lgi ${cls}"><span class="tm">${esc(x.t||'')}</span><span class="ms">${esc(x.msg||'')}</span></div>`;
+  }).join('');
+  box.scrollTop=box.scrollHeight;
+}
+
+
+async function doImport(){
+  const f=document.getElementById('impFile');
+  if(!f.files||!f.files.length)return;
+  const file=f.files[0];
+  if(file.size>1*1024*1024){toast('文件太大（上限 1MB）');return;}
+  toast('正在读取 '+file.name+'…');
+  let text='';
+  try{ text=await file.text(); }catch(e){toast('读文件失败');return;}
+  await postImport(file.name,text);
+}
+
+async function doExport(){
+  toast('正在生成清单…');
+  try{
+    const r=await api('/api/export',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+    if(!r.ok){toast(r.msg||'导出失败');return;}
+    // 有原生壳就弹系统"保存到"，让你自己选目录；没有就兜底写 Download
+    if(window.DF&&DF.saveAs){
+      DF.saveAs(r.name,r.text||'');
+      document.getElementById('expPath').textContent='已打开保存窗口：'+r.name+'（选好位置即写入）';
+      return;
+    }
+    const rr=await api('/api/export?save=1',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+    document.getElementById('expPath').textContent='已导出订阅 '+rr.subs+' 条 → '+rr.path;
+    toast('导出完成：'+rr.subs+' 条订阅');
+  }catch(e){toast('导出失败：'+(e.message||e));}
+}
+
+// 原生壳回调：系统"保存到"选完位置后由 APK 调用
+window.dfOnSaved=function(ok,where){
+  if(ok){toast('已导出');document.getElementById('expPath').textContent='已导出到 '+where;}
+  else{toast('已取消导出');}
+};
+
+function pickImport(){
+  if(window.DF&&DF.pickOpen){ DF.pickOpen(); return; }
+  document.getElementById('impFile').click();
+}
+
+async function doImport(){
+  const f=document.getElementById('impFile');
+  if(!f.files||!f.files.length)return;
+  const file=f.files[0];
+  if(file.size>1*1024*1024){toast('文件太大（上限 1MB）');return;}
+  toast('正在读取 '+file.name+'…');
+  let text='';
+  try{ text=await file.text(); }catch(e){toast('读文件失败');return;}
+  await postImport(file.name,text);
+  f.value='';
+}
+
+// 原生壳回调：系统"打开文件"选完后由 APK 调用
+window.dfOnPicked=function(text,name){
+  if(!text){toast('没有读到内容');return;}
+  postImport(name||'选中的文件',text);
+};
+
+async function postImport(name,text){
+  try{
+    const r=await api('/api/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:name,text:text})});
+    if(!r.ok){toast(r.msg||'导入失败');return;}
+    const tip='新增 '+(r.added||0)+' 条'+(r.skipped?('，跳过重复 '+(r.skipped||0)+' 条'):'')+'，共 '+(r.total||0)+' 条';
+    document.getElementById('expPath').textContent='导入成功：'+tip;
+    toast('导入成功：'+tip);
+    if(r.added>0){
+      rvMode='import';
+      document.getElementById('rvBar').style.display='block';
+      setTimeout(pollRevive,1500);
+    }
+  }catch(e){toast('导入失败：'+(e.message||e));}
+}
+
 async function setAuto(){
   const on=document.getElementById('autoOn').checked;
   let hours=parseInt(document.getElementById('autoHours').value,10)||6;
@@ -291,21 +497,164 @@ async function setAuto(){
 }
 
 function renderSubs(){
-  const box=document.getElementById('subs');
-  if(!state.subs||!state.subs.length){box.innerHTML='<div class="empty">还没有订阅</div>';return;}
-  document.getElementById('subHint').textContent='共 '+state.subs.length+' 条';
-  box.innerHTML=state.subs.map(s=>{
+  const all=state.subs||[];
+  const auto=all.filter(s=>s.kind!=='daily');
+  const daily=all.filter(s=>s.kind==='daily');
+  const zb=all.filter(s=>s.zombie).length;
+  document.getElementById('subHint').textContent=all.length?('共 '+all.length+' 条'+(zb?('，其中 '+zb+' 条已被标记'):'')):'';
+  paintSubs('subs',auto,'还没有自动更新订阅');
+  paintSubs('subsDaily',daily,'还没有每日文件订阅');
+}
+
+function paintSubs(boxId,list,emptyText){
+  const box=document.getElementById(boxId);
+  if(!list.length){box.innerHTML='<div class="empty">'+emptyText+'</div>';return;}
+  box.innerHTML=list.map(s=>{
     let host='';try{host=new URL(s.url).host}catch(e){host=''}
-    const err=s.err?' <span style="color:var(--bad)">失败</span>':'';
-    return `<div class="sub">
+    const err=s.err?' <span style="color:var(--bad)">'+esc(s.err)+'</span>':'';
+    const off=s.disabled?' <span style="color:var(--dim)">[已停用]</span>':'';
+    const zb=s.zombie?' <span class="zb">⛔ 连续'+s.bad+'轮 0 可用</span>':'';
+    const alive=(s.lastchk&&s.alive!==undefined)?' · 可用 <b'+(s.zombie?' style="color:var(--bad)"':'')+'>'+s.alive+'</b>':'';
+    let sty='';
+    if(s.zombie)sty='border-color:var(--bad)';
+    if(s.disabled)sty+=(sty?';':'')+'opacity:.55';
+    return `<div class="sub"${sty?' style="'+sty+'"':''}>
       <div class="meta">
-        <div class="nm">${esc(s.name||s.id)}${err}</div>
-        <div class="ln">${esc(host)}${s.updated?' · '+esc(s.updated):''}</div>
+        <div class="nm">${esc(s.name||s.id)}${off}${zb}${err}</div>
+        <div class="ln">${esc(host)}${alive}${s.lastchk?' · 检测 '+esc(s.lastchk):''}</div>
       </div>
       <div class="cnt">${s.count||0} 节点</div>
-      <button class="danger" onclick="delSub('${esc(s.id)}')">删除</button>
+      <button onclick="openSubSet('${esc(s.id)}')">设置</button>
     </div>`;
   }).join('');
+}
+
+async function cleanZombie(){
+  const z=(state.subs||[]).filter(s=>s.zombie);
+  if(!z.length){toast('没有已标记的订阅');return;}
+  if(!confirm('确定删除这 '+z.length+' 条连续多轮 0 可用的订阅？\n\n'+z.map(s=>s.name||s.id).join('\n')))return;
+  try{
+    await api('/api/sub',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:'cleanzombie'})});
+    toast('已清理 '+z.length+' 条');
+    await load();
+  }catch(e){toast('清理失败');}
+}
+
+/* 订阅拉取只在添加/修改/自动更新时发生，页面不再提供手动重拉 */
+let rvMode='revive';
+
+/* ===== 订阅设置面板 ===== */
+let ssID=null;
+function subById(id){return (state.subs||[]).find(s=>s.id===id);}
+function openSubSet(id){
+  const s=subById(id);if(!s)return;
+  ssID=id;
+  document.getElementById('ssTitle').textContent=s.name||'订阅设置';
+  document.getElementById('ssName').value=s.name||'';
+  document.getElementById('ssUrl').value=s.url||'';
+  const stt=s.disabled?'<b style="color:var(--bad)">已停用</b>':(s.err?'<b style="color:var(--bad)">'+esc(s.err)+'</b>':'<b style="color:var(--ok)">正常</b>');
+  document.getElementById('ssInfo').innerHTML='状态 '+stt+' · 节点 <b>'+(s.count||0)+'</b> · 上次更新 <b>'+esc(s.updated||'还未拉取')+'</b>';
+  document.getElementById('ssTgl').textContent=s.disabled?'启用订阅':'停用订阅';
+  document.getElementById('ssFilter').value='';
+  document.getElementById('submask').classList.add('show');
+  document.getElementById('subset').classList.add('show');
+  loadSubNodes(id);
+}
+
+let ssNodeCache=[];
+async function loadSubNodes(id){
+  const box=document.getElementById('ssNodes');
+  box.innerHTML='<div class="empty">加载中…</div>';
+  document.getElementById('ssNCount').textContent='';
+  try{
+    const r=await api('/api/subnodes?id='+encodeURIComponent(id));
+    ssNodeCache=r.nodes||[];
+    document.getElementById('ssNCount').textContent=ssNodeCache.length+' 个';
+    renderSubNodes(ssNodeCache);
+  }catch(e){box.innerHTML='<div class="empty">读取失败</div>';}
+}
+function filterSubNodes(){
+  const q=(document.getElementById('ssFilter').value||'').trim().toLowerCase();
+  if(!q){renderSubNodes(ssNodeCache);return;}
+  renderSubNodes(ssNodeCache.filter(n=>((n.name||'')+' '+(n.server||'')+' '+(n.type||'')).toLowerCase().includes(q)));
+}
+function renderSubNodes(list){
+  const box=document.getElementById('ssNodes');
+  if(!ssNodeCache.length){box.innerHTML='<div class="empty">还没有节点明细，添加或自动更新后才有</div>';return;}
+  if(!list.length){box.innerHTML='<div class="empty">没有匹配的节点</div>';return;}
+  box.innerHTML=list.map((n,i)=>{
+    const tag=[n.type,n.net].filter(Boolean).join('/');
+    const addr=n.server?(n.server+(n.port?':'+n.port:'')):'';
+    const nm=n.name&&n.name!=='<nil>'?n.name:(addr||'未命名');
+    return `<div class="sn"><span class="a1">${i+1}. ${esc(nm)}</span><span class="a2">${esc(tag)}</span></div>`;
+  }).join('');
+}
+function closeSubSet(){
+  document.getElementById('submask').classList.remove('show');
+  document.getElementById('subset').classList.remove('show');
+  ssID=null;
+}
+async function saveSubSet(){
+  const s=subById(ssID);if(!s)return;
+  const name=document.getElementById('ssName').value.trim();
+  const url=document.getElementById('ssUrl').value.trim();
+  if(!name){toast('名称不能为空');return;}
+  if(!/^https?:\/\//i.test(url)){toast('链接要以 http:// 或 https:// 开头');return;}
+  try{
+    if(name!==s.name){
+      await api('/api/sub',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:'ren',id:ssID,name:name})});
+    }
+    if(url!==s.url){
+      await api('/api/sub',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:'upd',id:ssID,url:url})});
+      toast('已保存，正在按新链接重新拉取…');
+    }else{
+      toast('已保存');
+    }
+    closeSubSet();
+    for(let i=0;i<4;i++){await new Promise(r=>setTimeout(r,2000));await load();}
+  }catch(e){toast('保存失败：'+(e.message||e));}
+}
+async function toggleSubSet(){
+  const s=subById(ssID);if(!s)return;
+  const off=!s.disabled;
+  try{
+    await api('/api/sub',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:off?'off':'on',id:ssID})});
+    toast(off?'已停用，这条订阅的节点不会再参与重建':'已启用，下次重建会重新拉取');
+    closeSubSet();await load();
+  }catch(e){toast('操作失败');}
+}
+async function delSubSet(){
+  if(!ssID)return;
+  if(!confirm('删除这条订阅？删除后它的节点会在下次重建时移除。'))return;
+  const id=ssID;
+  try{
+    await api('/api/sub',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:'del',id:id})});
+    closeSubSet();toast('已删除');await load();
+  }catch(e){toast('删除失败');}
+}
+function copySubUrl(){
+  const u=document.getElementById('ssUrl').value.trim();
+  if(!u){toast('没有链接可复制');return;}
+  doCopy(u,'链接已复制');
+}
+/* 统一复制入口：优先走原生壳剪贴板（WebView 里 navigator.clipboard 常被拒绝） */
+function doCopy(u,msg){
+  const done=()=>toast(msg||'已复制');
+  try{ if(window.DF&&DF.copy){ DF.copy(u); return done(); } }catch(e){}
+  if(navigator.clipboard&&navigator.clipboard.writeText){
+    navigator.clipboard.writeText(u).then(done).catch(()=>fallbackCopy(u,done));
+  }else{fallbackCopy(u,done);}
+}
+/* 开源仓库：只复制地址，不再唤起系统浏览器 */
+function copyRepo(){
+  doCopy('https://github.com/dioedh/DirectFirst','仓库地址已复制');
+}
+function fallbackCopy(t,cb){
+  const ta=document.createElement('textarea');
+  ta.value=t;ta.style.position='fixed';ta.style.opacity='0';
+  document.body.appendChild(ta);ta.select();
+  try{document.execCommand('copy');cb();}catch(e){toast('复制失败，请手动选中复制');}
+  document.body.removeChild(ta);
 }
 
 let showBad=false;
@@ -342,29 +691,54 @@ function renderNodes(){
 
 // ===== 四个节点池 =====
 const POOL_META=[['yt','YouTube'],['gg','Google'],['tg','Telegram'],['www','通用站点']];
-let poolBad={yt:false,gg:false,tg:false,www:false};
-function togglePoolBad(k){poolBad[k]=!poolBad[k];renderPools();}
+/* poolIn: 池内节点（可点切换）；poolUsable: 该站实测可用但没进前 5；poolDead: 该站真的不通 */
+let poolTab={yt:'in',gg:'in',tg:'in',www:'in'};
+function poolTabTo(k,t){poolTab[k]=t;renderPools();}
 function renderPools(){
   const box=document.getElementById('pools');if(!box)return;
-  const pl=state.pool_list||{},now=state.pools||{};
+  const pl=state.pool_list||{},now=state.pools||{},so=state.site_ok||{};
   const dl={};(state.nodes||[]).forEach(n=>{dl[n.name]=n.delay;});
   const coolL=(state.cool&&state.cool.nodes)||[];
   const okd=n=>dl[n]!=null&&dl[n]>0;
   let html='';
   for(const [k,label] of POOL_META){
     const arr=(pl[k]||[]).slice();
+    const okDelay=so[k+'_d']||{};
+    // 没跑过测速（site_ok 缺字段）时不要把池内节点标成"该站不通"，按未知处理
+    const okList=Array.isArray(so[k])?so[k].slice():arr.slice();
     const cur=now[k+'_now']||'-';
-    arr.sort((a,b)=>{const va=okd(a)?dl[a]:1e9,vb=okd(b)?dl[b]:1e9;if(va!==vb)return va-vb;return a.localeCompare(b);});
-    const good=arr.filter(okd),rest=arr.filter(n=>!okd(n));
-    const curTxt=okd(cur)?(dl[cur]+' ms'):'不可用';
-    html+=`<section class="card"><h2>${label} <small>${arr.length} / 8 个 · 当前 ${esc(cur)} · ${curTxt}</small></h2><div class="nodes">`;
-    if(!good.length)html+='<div class="empty">该池暂无可用节点</div>';
-    html+=good.map(n=>`<div class="n${n===cur?' cur':''}" onclick="pick('${k}','${esc(n)}')"><span class="nn">${esc(n)}${n===cur?' · 使用中':''}</span><span class="nd">${dl[n]} ms</span></div>`).join('');
-    if(rest.length){
-      html+=`<div class="n bad" onclick="togglePoolBad('${k}')"><span class="nn">其余 ${rest.length} 个不可用</span><span class="nd">${poolBad[k]?'收起 ▴':'展开 ▾'}</span></div>`;
-      if(poolBad[k]){
-        html+=rest.map(n=>`<div class="n bad" onclick="pick('${k}','${esc(n)}')"><span class="nn">${esc(n)}</span><span class="nd">${dl[n]==null?'待测':(dl[n]<0?(coolL.includes(n)?'冷却中':'不可测'):dl[n]+' ms')}</span></div>`).join('');
-      }
+    const inPool=new Set(arr);
+    const spare=okList.filter(n=>!inPool.has(n));      // 可用但没进池
+    const other=arr.filter(n=>!okList.includes(n));    // 池里但这次该站没测通
+    const curTxt=okList.includes(cur)?((okDelay[cur]||dl[cur])+' ms'):(cur==='-'?'-':'不可用');
+    const tab=poolTab[k];
+    html+=`<section class="card"><h2>${label} <small>在池 ${arr.length}/5 · 该站可用 ${okList.length} 个 · 当前 ${esc(cur)} · ${curTxt}</small></h2>`;
+    html+=`<div class="btns" style="margin-bottom:6px">`
+      +`<button class="${tab==='in'?'primary':''}" onclick="poolTabTo('${k}','in')">池内 ${arr.length}</button>`
+      +`<button class="${tab==='spare'?'primary':''}" onclick="poolTabTo('${k}','spare')">可用未入池 ${spare.length}</button>`
+      +`<button class="${tab==='dead'?'primary':''}" onclick="poolTabTo('${k}','dead')">该站不通 ${other.length}</button>`
+      +`</div><div class="nodes">`;
+    if(tab==='in'){
+      if(!arr.length)html+='<div class="empty">该池暂无节点</div>';
+      // 默认按延迟升序显示，测不通的排最后
+      const dOf=n=>{const d=okDelay[n]||(okd(n)?dl[n]:0);return d>0?d:1e9;};
+      const arrSorted=[...arr].sort((a,b)=>{
+        const da=dOf(a),db=dOf(b);
+        if(da!==db)return da-db;
+        return a.localeCompare(b);
+      });
+      html+=arrSorted.map(n=>{
+        const d=okDelay[n]||(okd(n)?dl[n]:0);
+        const bad=d>0?'':' bad';
+        return `<div class="n${n===cur?' cur':''}${bad}" onclick="pick('${k}','${esc(n)}')"><span class="nn">${esc(n)}${n===cur?' · 使用中':''}</span><span class="nd">${d>0?d+' ms':'该站不通'}</span></div>`;
+      }).join('');
+    }else if(tab==='spare'){
+      if(!spare.length)html+='<div class="empty">没有额外的可用节点（该站可用节点都已进池）</div>';
+      const dsp=n=>okDelay[n]||dl[n]||1e9;
+      html+=[...spare].sort((a,b)=>dsp(a)-dsp(b)).map(n=>`<div class="n" style="cursor:default"><span class="nn">${esc(n)}</span><span class="nd">${(okDelay[n]||dl[n]||0)} ms</span></div>`).join('');
+    }else{
+      if(!other.length)html+='<div class="empty">池里没有该站不通的节点</div>';
+      html+=other.map(n=>`<div class="n bad" style="cursor:default"><span class="nn">${esc(n)}</span><span class="nd">${okd(n)?'其它站可用':'不可测'}</span></div>`).join('');
     }
     html+='</div></section>';
   }
@@ -380,25 +754,73 @@ async function pick(g,n){
   finally{busy=false;}
 }
 
-async function loadConn(){
-  try{
-    const c=await api('/api/conn');
-    document.getElementById('connHint').textContent='共 '+c.total+' 条 · 累计 '+(c.dl/1048576).toFixed(1)+' MB';
-    const box=document.getElementById('conns');
-    if(!c.conn.length){box.innerHTML='<div class="empty">当前没有活动连接</div>';return;}
-    box.innerHTML=c.conn.map(x=>`<div class="n"><span class="nn">${x.proxy?'🔒':''}${esc(x.proc||'未知')}</span><span class="nd">${esc(x.host||x.dest)}${x.proxy?' · '+esc(x.node):''} · ${x.kb}KB</span></div>`).join('');
-  }catch(e){toast('读取连接失败');}
+/* 实时连接日志：只追加新出现的连接，直连/代理一眼分开 */
+let connSeen=new Set(), connLog=[], connTimer=null;
+
+function connLine(x){
+  const route=x.proxy?('走 '+esc(x.node||'节点')):'直连';
+  const cls=x.proxy?'':'ok';
+  const rule=x.rule?(' · '+esc(x.rule)):'';
+  return `<div class="lgi ${cls}"><span class="tm">${esc(x.t)}</span><span class="ms"><b>${esc(x.host||x.dest)}</b> · ${route}${rule} · ${x.kb}KB</span></div>`;
 }
 
-async function addSub(){
-  const url=document.getElementById('surl').value.trim();
-  const name=document.getElementById('sname').value.trim();
-  if(!url){toast('请输入订阅链接');return;}
+function renderConnLog(){
+  const box=document.getElementById('conns');
+  if(!box)return;
+  if(!connLog.length){box.innerHTML='<div class="empty">暂无连接记录</div>';return;}
+  box.innerHTML=connLog.map(connLine).join('');
+}
+
+async function loadConn(manual){
   try{
-    await api('/api/sub',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:'add',url:url,name:name})});
-    document.getElementById('surl').value='';document.getElementById('sname').value='';
-    toast('已添加');load();
-  }catch(e){toast('添加失败');}
+    const c=await api('/api/conn');
+    if(c.ok===false){ if(manual)toast(c.msg||'核心未响应'); return; }
+    const now=new Date();
+    const hh=String(now.getHours()).padStart(2,'0')+':'+String(now.getMinutes()).padStart(2,'0')+':'+String(now.getSeconds()).padStart(2,'0');
+    let added=0;
+    (c.conn||[]).forEach(x=>{
+      const key=x.id||((x.host||x.dest)+'|'+(x.start||''));
+      if(connSeen.has(key))return;
+      connSeen.add(key);
+      connLog.push({t:hh,host:x.host||x.dest,proxy:!!x.proxy,node:x.node||'',rule:x.rule||'',kb:x.kb||0});
+      added++;
+    });
+    if(connLog.length>200)connLog=connLog.slice(-200);
+    if(added){renderConnLog();}
+    else if(manual){toast('没有新连接');}
+    document.getElementById('connHint').textContent='活动 '+c.total+' 条 · 日志 '+connLog.length+' 条 · 累计 '+(c.dl/1048576).toFixed(1)+' MB';
+  }catch(e){ if(manual)toast('读取连接失败'); }
+}
+
+function startConnPoll(){
+  stopConnPoll();
+  loadConn();
+  connTimer=setInterval(()=>loadConn(),3000);
+}
+function stopConnPoll(){
+  if(connTimer){clearInterval(connTimer);connTimer=null;}
+}
+function clearConnLog(){
+  connLog=[];connSeen=new Set();renderConnLog();toast('日志已清空');
+}
+
+async function addSub(kind){
+  const isD=(kind==='daily');
+  const ni=document.getElementById(isD?'dname':'sname');
+  const ui=document.getElementById(isD?'durl':'surl');
+  const url=ui.value.trim();
+  const name=ni.value.trim();
+  if(!url){toast('请输入订阅链接');return;}
+  if(!/^https?:\/\//i.test(url)){toast('链接要以 http:// 或 https:// 开头');return;}
+  if(busy)return;busy=true;
+  try{
+    const r=await api('/api/sub',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:'add',url:url,name:name,kind:isD?'daily':'auto'})});
+    ui.value='';ni.value='';
+    if(r.dup){toast('这条订阅已经在列表里了');return;}
+    toast('已添加，正在拉取节点…');
+    for(let i=0;i<5;i++){await new Promise(t=>setTimeout(t,2000));await load();}
+  }catch(e){toast('添加失败：'+(e.message||e));}
+  finally{busy=false;}
 }
 
 async function delSub(id){
@@ -420,7 +842,7 @@ async function build(){
 }
 
 async function speedtest(){
-  if(busy)return;busy=true;toast('正在测速，节点多时需要几十秒…');
+  if(busy)return;busy=true;toast('正在逐节点测速，节点多时需要 1-2 分钟，页面不会卡住…');
   try{
     const r=await api('/api/delay?force=1',{method:'POST'});
     state.nodes=r.nodes;state.delay=r.delay;state.current=r.current||state.current;
@@ -430,6 +852,42 @@ async function speedtest(){
     toast('测速完成');
   }catch(e){toast('测速失败');}
   busy=false;
+}
+
+/* ===== 一键重拉 + 全量测速 ===== */
+let rvTimer=null;
+async function revive(){
+  if(!confirm('会对当前节点全部重新测速并重排四个池，约 3-6 分钟，期间网络可能短暂抖动。开始？'))return;
+  try{
+    await api('/api/revive',{method:'POST'});
+    rvMode='revive';
+    document.getElementById('rvBar').style.display='block';
+    document.getElementById('rvBtn').disabled=true;
+    pollRevive();
+  }catch(e){toast('启动失败：'+(e.message||e));}
+}
+function rvRender(rv){
+  const bar=document.getElementById('rvBar');
+  bar.style.display='block';
+  const pct=rv.total?Math.min(100,Math.round((rv.done||0)*100/rv.total)):0;
+  const w=rv.stage==='fetch'?6:pct;
+  bar.innerHTML='<div class="rvtx">'+esc(rv.msg||'处理中…')+(rv.total?' <b>'+rv.done+'/'+rv.total+'</b>':'')+'</div><div class="rvp"><i style="width:'+w+'%"></i></div>';
+}
+async function pollRevive(){
+  clearTimeout(rvTimer);rvTimer=null;
+  let s;
+  try{s=await api('/api/state');}catch(e){rvTimer=setTimeout(pollRevive,4000);return;}
+  state=s;
+  const rv=s.revive||{};
+  if(rv.on){rvRender(rv);document.getElementById('rvBtn').disabled=true;rvTimer=setTimeout(pollRevive,2000);return;}
+  document.getElementById('rvBtn').disabled=false;
+  if(rv.stage&&rv.msg){
+    rvRender(rv);
+    const ok=rv.stage==='done';
+    toast(ok?(rvMode==='import'?'导入+测速完成':'全量测速完成'):(rv.msg||'已结束'));
+    setTimeout(()=>{document.getElementById('rvBar').style.display='none';},10000);
+  }
+  await load();
 }
 
 async function toggle(){

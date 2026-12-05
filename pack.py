@@ -1,6 +1,11 @@
-import zipfile,os
+import zipfile,os,re
 root=r'D:\工作流目录\autoegress\mod'
-out=r'D:\工作流目录\Auto-Egress-v1.0.0.zip'
+# 版本号从 module.prop 读，避免包名与模块信息脱节
+ver='v1.0.0'
+for line in open(os.path.join(root,'module.prop'),encoding='utf-8'):
+    if line.startswith('version='):
+        ver=line.split('=',1)[1].strip()
+out=os.path.join(r'D:\工作流目录','DirectFirst-%s.zip'%ver)
 # 说明文件加 BOM
 p=os.path.join(root,'使用说明.txt')
 b=open(p,'rb').read()
