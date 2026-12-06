@@ -1,6 +1,6 @@
 id=autoegress
 name=DirectFirst
-version=v1.5.4
-versionCode=154
+version=v1.6.8
+versionCode=168
 author=Delete&
-description=直连优先：能直连的流量不走代理，走不通的自动选最快节点。含五池分站、实时测速、自动切换、订阅自动更新、休眠节能。
+description=直连优先：能直连的流量不走代理，走不通的自动选最快节点。五池按实测吞吐与线路多样性选路，需代理站点的解析也经代理，手动选择锁定，同线路熔断避让。
