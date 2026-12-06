@@ -256,7 +256,9 @@ func hClearCoolAll() {
 	atomic.StoreInt32(&healthDirty, 1)
 }
 
-// 该站点实测可用的节点，按延迟升序（不知道延迟的排最后）。
+// 该站点实测可用的节点，按综合分降序（吞吐为主、延迟为辅）。
+// 旧版按延迟升序，会把"延迟最低但带宽极差"的节点排在最前面，
+// 池子和切换候选都优先选到它——2026-12-06 的慢速问题就是这么来的。
 func hUsable(site int, names []string) []NodeInfo {
 	if site < 0 || site >= siteN {
 		return nil
@@ -269,7 +271,11 @@ func hUsable(site int, names []string) []NodeInfo {
 		}
 	}
 	healthMu.RUnlock()
-	sort.Slice(out, func(i, j int) bool { return out[i].Delay < out[j].Delay })
+	sc := make(map[string]int, len(out))
+	for _, it := range out {
+		sc[it.Name] = nodeScore(it.Name, site)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return sc[out[i].Name] > sc[out[j].Name] })
 	return out
 }
 
@@ -314,7 +320,10 @@ func hSave() {
 	if err != nil {
 		return
 	}
-	_ = writeFileAtomic(pth("health.json"), b, 0644)
+	if err := writeFileAtomic(pth("health.json"), b, 0644); err != nil {
+		// 健康表是池子的唯一真源，写不进去要留痕，否则重启后数据莫名回退无从排查
+		logf("health save failed: %v", err)
+	}
 }
 
 // 有变更才落盘，30 秒一次，避免每次探测都写盘。
@@ -327,6 +336,11 @@ func healthSaver() {
 			healthMu.Unlock()
 			hSave()
 		}
+		// 每 30 秒刷新一次 guard 的兜底清单：aeui 一旦被杀，guard 只能靠它切换
+		writeFallback()
+		// 吞吐与线路状态跟着一起落盘：重启后选路不必从零重建
+		speedSave()
+		lockTick()
 	}
 }
 
@@ -340,24 +354,18 @@ func healthRows(names []string) []MatrixRow {
 		if h == nil {
 			continue
 		}
-		r := MatrixRow{Name: n, YT: -1, GG: -1, TG: -1, WW: -1, GH: -1}
+		r := MatrixRow{Name: n}
+		alive := false
 		for s := 0; s < siteN; s++ {
-			if h.Site[s] > 0 {
-				switch s {
-				case siteYT:
-					r.YT = h.Site[s]
-				case siteGG:
-					r.GG = h.Site[s]
-				case siteTG:
-					r.TG = h.Site[s]
-				case siteWW:
-					r.WW = h.Site[s]
-				case siteGH:
-					r.GH = h.Site[s]
-				}
+			if d := h.Site[s]; d > 0 {
+				setRowDelay(&r, s, d)
+				alive = true
+			} else {
+				// 0（未测）与 -1（判死）在视图里统一显示为 -1，与矩阵初始值一致
+				setRowDelay(&r, s, -1)
 			}
 		}
-		if r.YT > 0 || r.GG > 0 || r.TG > 0 || r.WW > 0 || r.GH > 0 {
+		if alive {
 			out = append(out, r)
 		}
 	}
