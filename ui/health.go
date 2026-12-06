@@ -7,7 +7,7 @@ package main
 // rules/direct-fail*.yaml（直连失败学习）。同一个节点可能在其中一处"可用"、
 // 另一处"不可用"，于是出现"TG 里明明能用、界面显示不可用"，切换器和页面各说各话。
 //
-// 现在只维护这一张表：每个节点 × 四个站点 的实测延迟，外加失败/冷却/时间。
+// 现在只维护这一张表：每个节点 × 五个站点 的实测延迟，外加失败/冷却/时间。
 // 所有判断（进池、踢池、显示、切换候选、该站可用列表）都读它。
 // 站点值约定：0 = 未测，>0 = 实测延迟(ms)，-1 = 测过但不通。
 
@@ -25,12 +25,13 @@ const (
 	siteGG
 	siteTG
 	siteWW
+	siteGH
 	siteN
 )
 
-var siteKey = [siteN]string{"yt", "gg", "tg", "www"}
-var siteURL = [siteN]string{urlYT, testURL, urlTG, urlWWW}
-var siteGroup = [siteN]string{"AUTO-YT", "AUTO-GG", "AUTO-TG", "AUTO-WWW"}
+var siteKey = [siteN]string{"yt", "gg", "tg", "www", "gh"}
+var siteURL = [siteN]string{urlYT, testURL, urlTG, urlWWW, urlGH}
+var siteGroup = [siteN]string{"AUTO-YT", "AUTO-GG", "AUTO-TG", "AUTO-WWW", "AUTO-GH"}
 
 func siteIndex(k string) int {
 	for i := 0; i < siteN; i++ {
@@ -136,7 +137,7 @@ func hSetHist(name string, d int) {
 	atomic.StoreInt32(&healthDirty, 1)
 }
 
-// hBest 节点对外的"延迟"：四个站点里最快的一个；一个都不通再退回 history。
+// hBest 节点对外的"延迟"：五个站点里最快的一个；一个都不通再退回 history。
 func hBest(name string) int {
 	healthMu.RLock()
 	best := 0
@@ -339,7 +340,7 @@ func healthRows(names []string) []MatrixRow {
 		if h == nil {
 			continue
 		}
-		r := MatrixRow{Name: n, YT: -1, GG: -1, TG: -1, WW: -1}
+		r := MatrixRow{Name: n, YT: -1, GG: -1, TG: -1, WW: -1, GH: -1}
 		for s := 0; s < siteN; s++ {
 			if h.Site[s] > 0 {
 				switch s {
@@ -351,10 +352,12 @@ func healthRows(names []string) []MatrixRow {
 					r.TG = h.Site[s]
 				case siteWW:
 					r.WW = h.Site[s]
+				case siteGH:
+					r.GH = h.Site[s]
 				}
 			}
 		}
-		if r.YT > 0 || r.GG > 0 || r.TG > 0 || r.WW > 0 {
+		if r.YT > 0 || r.GG > 0 || r.TG > 0 || r.WW > 0 || r.GH > 0 {
 			out = append(out, r)
 		}
 	}

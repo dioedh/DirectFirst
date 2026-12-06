@@ -11,3 +11,10 @@ __pycache__/
 subcheck/
 subs/
 *.tmp
+
+# 模块运行数据（订阅/池/健康），绝不上传
+subs.json
+pools.json
+health.json
+store.json
+snap/

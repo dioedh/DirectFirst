@@ -44,6 +44,7 @@ button:disabled{opacity:.45}
 .auto-row{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:12px;padding-top:12px;border-top:1px solid #21262d}
 .auto-row .hrs{display:flex;align-items:center;gap:6px;color:#8b949e;font-size:12px}
 .auto-row .hrs input{width:66px;padding:6px 8px;border-radius:8px;border:1px solid #30363d;background:#0d1117;color:#e6edf3;font-size:13px}
+.auto-row .hrs select{padding:6px 8px;border-radius:8px;border:1px solid #30363d;background:#0d1117;color:#e6edf3;font-size:13px}
 .sw{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--tx)}
 .sw input{width:18px;height:18px;accent-color:var(--acc)}
 select{background:#0d1117;border:1px solid var(--line);border-radius:8px;color:var(--tx);padding:8px 10px;font-size:13px;font-family:inherit}
@@ -153,7 +154,7 @@ select{background:#0d1117;border:1px solid var(--line);border-radius:8px;color:v
         <button onclick="speedtest()">测速</button>
       </div>
       <div class="btns">
-        <button class="primary" id="rvBtn" onclick="revive()">全量测速（重排四池）</button>
+        <button class="primary" id="rvBtn" onclick="revive()">全量测速（重排五池）</button>
       </div>
       <div id="rvLog" class="rvlog"></div>
       <div id="rvBar" class="rvbar" style="display:none"></div>
@@ -167,7 +168,7 @@ select{background:#0d1117;border:1px solid var(--line);border-radius:8px;color:v
         <div class="l"><span class="t">节点列表</span><span class="s" id="enNodes">-</span></div><span class="a">›</span>
       </div>
       <div class="entry" onclick="go('pools')">
-        <div class="l"><span class="t">四个节点池</span><span class="s" id="enPools">-</span></div><span class="a">›</span>
+        <div class="l"><span class="t">五个节点池</span><span class="s" id="enPools">-</span></div><span class="a">›</span>
       </div>
       <div class="entry" onclick="go('status')">
         <div class="l"><span class="t">运行状态</span><span class="s" id="enStatus">-</span></div><span class="a">›</span>
@@ -214,8 +215,19 @@ select{background:#0d1117;border:1px solid var(--line);border-radius:8px;color:v
       <div class="btns"><button class="primary" onclick="build()">立即更新订阅</button><button onclick="cleanZombie()">清理已标记</button></div>
       <div class="auto-row">
         <label class="sw"><input type="checkbox" id="autoOn" onchange="setAuto()"><span>自动更新订阅</span></label>
+      </div>
+      <div class="auto-row" style="border-top:0;margin-top:2px;padding-top:0">
         <div class="hrs">
-          <span>每</span><input id="autoHours" type="number" min="1" max="168" value="6" onchange="setAuto()"><span>小时</span>
+          <span>频率</span>
+          <select id="autoMode" onchange="setAuto()">
+            <option value="36">每 36 小时</option>
+            <option value="24">每天一次</option>
+            <option value="12">每 12 小时</option>
+            <option value="168">每周一次</option>
+            <option value="custom">自定义</option>
+          </select>
+          <input id="autoHours" type="number" min="1" max="168" value="36" onchange="setAuto()" style="display:none">
+          <span id="autoUnit" style="display:none">小时</span>
         </div>
       </div>
       <div class="empty" id="autoHint" style="margin-top:6px"></div>
@@ -364,7 +376,7 @@ function renderHome(){
   document.getElementById('enStatus').textContent=sys;
   const pl=state.pools||{};
   document.getElementById('enPools').textContent=
-    'YouTube '+(pl.yt||0)+' · Google '+(pl.gg||0)+' · Telegram '+(pl.tg||0)+' · 通用 '+(pl.www||0);
+    POOL_META.map(([k,label])=>label+' '+(pl[k]||0)).join(' · ');
   document.getElementById('enConn').textContent='点击查看当前出口';
 }
 
@@ -373,13 +385,18 @@ function renderSys(){
   const bad=(p.samples&&p.fail)?Math.round(p.fail*100/p.samples):0;
   document.getElementById('sysHint').textContent=state.sleep?(STAGE_TXT[state.stage]||'休眠中'):'正常';
   const sh=state.share||[], g=state.guard||{};
-  const full=(pl.yt||0)>=5&&(pl.gg||0)>=5&&(pl.tg||0)>=5&&(pl.www||0)>=5;
+  const okList=state.site_ok||{};
+  const full=POOL_META.every(([k])=>{
+    const okn=(okList[k]||[]).length;
+    const cap=(k==='www'&&okn>0)?okn:5;   // 通用池不限量，收满全部可用才算满
+    return (pl[k]||0)>=cap;
+  });
   const rows=[
-    ['固定池', 'YouTube '+ (pl.yt||0) +' · Google '+ (pl.gg||0) +' · Telegram '+ (pl.tg||0) +' · 通用 '+ (pl.www||0)],
-    ['当前节点', (pl.yt_now||'-') +' / '+ (pl.gg_now||'-') +' / '+ (pl.tg_now||'-') +' / '+ (pl.www_now||'-')],
+    ['固定池', POOL_META.map(([k,label])=>label+' '+(pl[k]||0)+((k==='www')?'/不限':'/5')).join(' · ')],
+    ['当前节点', POOL_META.map(([k])=>pl[k+'_now']||'-').join(' / ')],
     ['共享核心', (sh.length||0) +' 个'+(sh.length?('：'+sh.join(', ')):'（暂无多站兼优节点）')],
     ['电源状态', (STAGE_TXT[state.stage]||'未知')+' · 已 '+fmtSec(state.stage_sec)],
-    ['补池节奏', full?'四池已满，静默 10 分钟':'池未满，按需补测（关屏也照补）'],
+    ['补池节奏', full?'五池已收满，静默 5 分钟':'池未满，按需补测（关屏也照补）'],
     ['探测速率', (p.rate||0) +' 个/秒 · 突发上限 '+ (p.burst||0)],
     ['退避倍数', (p.factor||1) +' 倍'+((p.factor||1)>1?'（失败率偏高，已自动放慢）':'')],
     ['探测样本', (p.samples||0) +' 次 · 失败 '+ (p.fail||0) +' 次（'+ bad +'%）'],
@@ -390,10 +407,20 @@ function renderSys(){
   document.getElementById('sys').innerHTML=rows.map(r=>`<div class="n"><span class="nn">${r[0]}</span><span class="nd">${esc(r[1])}</span></div>`).join('');
 }
 
+function autoModeShow(){
+  const m=document.getElementById('autoMode').value;
+  const show=(m==='custom');
+  document.getElementById('autoHours').style.display=show?'':'none';
+  document.getElementById('autoUnit').style.display=show?'':'none';
+}
 function renderAuto(){
   const a=state.auto||{};
   document.getElementById('autoOn').checked=!!a.on;
-  if(a.hours){document.getElementById('autoHours').value=String(a.hours);}
+  const h=a.hours||36;
+  const sel=document.getElementById('autoMode');
+  if(h==36||h==24||h==12||h==168){sel.value=String(h);}
+  else{sel.value='custom';document.getElementById('autoHours').value=String(h);}
+  autoModeShow();
   document.getElementById('autoHint').textContent=(a.last?('上次自动更新：'+a.last):'尚未自动更新过')+(state.sleep?' · 设备休眠，已暂停后台探测':'');
 }
 
@@ -485,14 +512,16 @@ async function postImport(name,text){
 
 async function setAuto(){
   const on=document.getElementById('autoOn').checked;
-  let hours=parseInt(document.getElementById('autoHours').value,10)||6;
+  const m=document.getElementById('autoMode').value;
+  let hours=(m==='custom')?(parseInt(document.getElementById('autoHours').value,10)||36):parseInt(m,10);
   if(hours<1)hours=1;if(hours>168)hours=168;
   document.getElementById('autoHours').value=String(hours);
   try{
     const r=await api('/api/auto',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({on:on,hours:hours})});
     state.auto=r;
-    document.getElementById('autoHint').textContent=on?('已开启，每 '+hours+' 小时自动拉一次订阅'):'已关闭自动更新';
-    toast(on?'自动更新已开启':'自动更新已关闭');
+    const lb=(hours==36?'每 36 小时':(hours==24?'每天一次':(hours==12?'每 12 小时':(hours==168?'每周一次':('每 '+hours+' 小时')))));
+    document.getElementById('autoHint').textContent=on?('已开启，'+lb+'自动拉一次订阅'):'已关闭自动更新';
+    toast(on?('自动更新已开启 · '+lb):'自动更新已关闭');
   }catch(e){toast('设置失败');}
 }
 
@@ -689,10 +718,10 @@ function renderNodes(){
   box.innerHTML=html;
 }
 
-// ===== 四个节点池 =====
-const POOL_META=[['yt','YouTube'],['gg','Google'],['tg','Telegram'],['www','通用站点']];
+// ===== 五个节点池 =====
+const POOL_META=[['yt','YouTube'],['gg','Google'],['tg','Telegram'],['www','通用站点'],['gh','GitHub']];
 /* poolIn: 池内节点（可点切换）；poolUsable: 该站实测可用但没进前 5；poolDead: 该站真的不通 */
-let poolTab={yt:'in',gg:'in',tg:'in',www:'in'};
+let poolTab={yt:'in',gg:'in',tg:'in',www:'in',gh:'in'};
 function poolTabTo(k,t){poolTab[k]=t;renderPools();}
 function renderPools(){
   const box=document.getElementById('pools');if(!box)return;
@@ -857,7 +886,7 @@ async function speedtest(){
 /* ===== 一键重拉 + 全量测速 ===== */
 let rvTimer=null;
 async function revive(){
-  if(!confirm('会对当前节点全部重新测速并重排四个池，约 3-6 分钟，期间网络可能短暂抖动。开始？'))return;
+  if(!confirm('会对当前节点全部重新测速并重排五个池，约 3-6 分钟，期间网络可能短暂抖动。开始？'))return;
   try{
     await api('/api/revive',{method:'POST'});
     rvMode='revive';

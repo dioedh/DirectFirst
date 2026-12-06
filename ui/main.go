@@ -41,6 +41,9 @@ const (
 	urlYT       = "https://www.youtube.com/favicon.ico"
 	urlTG       = "https://web.telegram.org/"
 	urlWWW      = "https://www.wikipedia.org/"
+	// GitHub 主站图标：302 到 assets 域名，跟随成功即视为"能打开 GitHub"。
+	// 不用 api.github.com：它和主站不同 IP 池，会出现"接口通、网页打不开"的误判。
+	urlGH       = "https://github.com/favicon.ico"
 	egressURL   = "https://www.gstatic.com/generate_204"
 	failRules   = "rules/direct-fail.yaml"
 	failIPRules = "rules/direct-fail-ip.yaml"
@@ -67,7 +70,7 @@ type Sub struct {
 
 	// Kind 区分两类订阅，机制完全不同：
 	//   auto  —— 覆盖同一个文件，每次拉最新一份，缓存 6 小时
-	//   daily —— 每天发布一个新文件（{DATE}），最近 7 天合并，旧文件里的节点只要还能用就保留
+	//   daily —— 每天发布一个新文件（{DATE}），最近 5 天合并，旧文件里的节点只要还能用就保留
 	Kind string `json:"kind,omitempty"`
 
 	// 健康度：由每一轮全量矩阵回写。
@@ -497,7 +500,7 @@ func subCachePath(u string) string {
 }
 
 // subCacheDay 是"固定链接当日快照"的缓存名。
-// 上游覆盖同一个文件时，模块自己每天另存一份，累积到 7 天后合并，
+// 上游覆盖同一个文件时，模块自己每天另存一份，累积到 5 天后合并，
 // 效果等同于上游"每天发一个新文件"，旧节点照样能留下来参与测速。
 func subCacheDay(u string, daysAgo int) string {
 	h := sha1.Sum([]byte(u))
@@ -972,15 +975,7 @@ func baseConfig(all []map[string]interface{}, names []string) map[string]interfa
 			"skip-domain": []string{"+.push.apple.com", "Mijia Cloud"},
 		},
 		"proxies": all,
-		"proxy-groups": []map[string]interface{}{{
-			"name": "AUTO-YT", "type": "select", "proxies": names,
-		}, {
-			"name": "AUTO-GG", "type": "select", "proxies": names,
-		}, {
-			"name": "AUTO-TG", "type": "select", "proxies": names,
-		}, {
-			"name": "AUTO-WWW", "type": "select", "proxies": names,
-		}},
+		"proxy-groups": buildProxyGroups(names),
 		"rule-providers": map[string]interface{}{
 			"ok": map[string]interface{}{
 				"type": "file", "behavior": "domain",
@@ -999,22 +994,7 @@ func baseConfig(all []map[string]interface{}, names []string) map[string]interfa
 				"path": "./" + failIPRules, "interval": 20,
 			},
 		},
-		"rules": []string{
-			"RULE-SET,ok,DIRECT",
-			"RULE-SET,ok-ip,DIRECT",
-			"GEOSITE,telegram,AUTO-TG",
-			"GEOSITE,youtube,AUTO-YT",
-			"GEOSITE,google,AUTO-GG",
-			"IP-CIDR,91.108.0.0/16,AUTO-TG,no-resolve",
-			"IP-CIDR,149.154.160.0/20,AUTO-TG,no-resolve",
-			"IP-CIDR,95.161.76.0/22,AUTO-TG,no-resolve",
-			"RULE-SET,failed,AUTO-WWW",
-			"RULE-SET,failed-ip,AUTO-WWW",
-			"GEOSITE,cn,DIRECT",
-			"GEOSITE,private,DIRECT",
-			"GEOIP,CN,DIRECT",
-			"MATCH,AUTO-WWW",
-		},
+		"rules": buildRules(),
 	}
 }
 
@@ -1118,10 +1098,11 @@ func buildConfig() (int, []string, error) {
 			return subRes{i, nil, "__skip__"}
 		}
 		if isDaily(s) {
+			// 每日文件型订阅：合并最近 dailyKeepDays 天的快照。
 			var snaps []daySnap
 			if strings.Contains(s.URL, "{DATE}") {
-				// 上游按日期发新文件：直接按日期展开，有缓存读缓存，没有就拉。
-				for d := 0; d < 7; d++ {
+				// 上游按日期发新文件：按日期展开，有缓存读缓存，没有就联网拉。
+				for d := 0; d < dailyKeepDays; d++ {
 					cu := dateURLAt(s.URL, d)
 					b, ok := readSubCacheAny(cu)
 					if !ok {
@@ -1136,9 +1117,9 @@ func buildConfig() (int, []string, error) {
 					snaps = append(snaps, daySnap{day: d, body: b})
 				}
 			} else {
-				// 上游覆盖同一个文件：模块自己每天存一份快照，累积到 7 天合并。
-				// 只有今天允许联网拉，历史日期只读已存的快照（过去的内容拉不回来）。
-				for d := 0; d < 7; d++ {
+				// 上游覆盖同一个文件：模块自己每天存一份快照，累积到 dailyKeepDays 天合并。
+				// 只有今天允许联网拉，历史日期只读已存快照（过去的内容拉不回来）。
+				for d := 0; d < dailyKeepDays; d++ {
 					cp := subCacheDay(s.URL, d)
 					b, e := os.ReadFile(cp)
 					if e != nil || len(b) < 200 {
@@ -1384,11 +1365,13 @@ func buildConfig() (int, []string, error) {
 		return 0, failed, verr
 	}
 	// 节点已按新顺序重新编号，旧池里的名字指向的已是别的节点，池必须清空。
-	// 以前这里按"任意站点的延迟"把同一批节点灌进四个池，等于四个池全是同一个判断，
+	// 以前这里按"任意站点的延迟"把同一批节点灌进各个池，等于所有池全是同一个判断，
 	// 分站就失去意义。现在清空后交给 poolLoop 按站点实测逐个补，补不到就空着。
 	if len(names) > 0 {
 		p := loadPools()
-		p.YT, p.GG, p.TG, p.WW = nil, nil, nil, nil
+		for s := 0; s < siteN; s++ {
+			p.List[s] = nil
+		}
 		p.Share = nil
 		p.Cursor = 0
 		savePools(p)
@@ -1397,31 +1380,6 @@ func buildConfig() (int, []string, error) {
 		fillPoolsFromHealth()
 	}
 	return len(all), failed, nil
-}
-
-// fillPoolsFromHealth 只用健康表里"本站已知可用"的节点垫池，不做任何探测。
-// 建配置后当过渡用；矩阵跑完会按实测结果覆盖成更优的组合。
-func fillPoolsFromHealth() {
-	p := loadPools()
-	all := listNodes()
-	changed := false
-	for site := 0; site < siteN; site++ {
-		list := poolList(&p, site)
-		for _, it := range hUsable(site, all) {
-			if len(*list) >= poolCap {
-				break
-			}
-			if np, ch := addBest(*list, it.Name, site); ch {
-				*list = np
-				changed = true
-			}
-		}
-	}
-	if changed {
-		savePools(p)
-		logf("pool seed: 建配置后按健康表垫池 yt=%d gg=%d tg=%d www=%d",
-			len(p.YT), len(p.GG), len(p.TG), len(p.WW))
-	}
 }
 
 func isNodeName(s string) bool {
@@ -1511,7 +1469,7 @@ func nodeEndpoints() map[string]string {
 	return epMap
 }
 
-// 全量测速的节点顺序：池内节点优先（先让四个池恢复可用），
+// 全量测速的节点顺序：池内节点优先（先让五个池恢复可用），
 // 其次有历史实测的，最后是从没测过的长尾。总量不变，只是先出结果。
 func orderForTest(names []string) []string {
 	p := loadPools()
@@ -1656,42 +1614,15 @@ func stateHandler(w http.ResponseWriter, r *http.Request) {
 			"count": len(coolList),
 			"nodes": coolList,
 		},
-		"pools": map[string]interface{}{
-			"yt": len(p.YT), "gg": len(p.GG), "tg": len(p.TG), "www": len(p.WW),
-			"yt_now": groupNow("AUTO-YT"), "gg_now": groupNow("AUTO-GG"), "tg_now": groupNow("AUTO-TG"), "www_now": groupNow("AUTO-WWW"),
-		},
-		"share": p.Share,
-		"pool_list": map[string]interface{}{
-			"yt": p.YT, "gg": p.GG, "tg": p.TG, "www": p.WW,
-		},
+		"pools":     poolCounts(p),
+		"share":     p.Share,
+		"pool_list": poolLists(p),
 		// 各站点实测可用节点清单（不限池上限）：用来区分"可用但没进池"和"真的不通"
 		"site_ok": siteOKLists(),
 		"guard":   guardStat(),
 		"fail":    map[string]interface{}{"domain": fd, "ip": fi},
 		"rvlog":   rvLogSnapshot(),
 	})
-}
-
-// siteOKLists 按站点列出实测可用节点（不受 poolCap 限制），并带上该站实测延迟。
-// UI 用它区分"这一站确实能用、只是没挤进前 5"和"这一站真的连不通"。
-// 数据只来自健康表，不再读矩阵缓存——两者曾经各存一份，结论会打架。
-func siteOKLists() map[string]interface{} {
-	names := listNodes()
-	out := map[string]interface{}{}
-	for s := 0; s < siteN; s++ {
-		k := siteKey[s]
-		list := hUsable(s, names)
-		namesOut := make([]string, 0, len(list))
-		dl := make(map[string]int, len(list))
-		for _, it := range list {
-			namesOut = append(namesOut, it.Name)
-			dl[it.Name] = it.Delay
-		}
-		out[k] = namesOut
-		out[k+"_d"] = dl
-		out[k+"_known"] = hKnown(s)
-	}
-	return out
 }
 
 // 手动把某个分组切到指定节点。只允许池内或共享池内的节点，
@@ -1709,23 +1640,14 @@ func pickHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", 400)
 		return
 	}
-	group := map[string]string{"yt": "AUTO-YT", "gg": "AUTO-GG", "tg": "AUTO-TG", "www": "AUTO-WWW"}[req.G]
-	if group == "" {
+	site := siteIndex(req.G)
+	if site < 0 {
 		http.Error(w, "unknown group", 400)
 		return
 	}
+	group := siteGroup[site]
 	p := loadPools()
-	var pool []string
-	switch req.G {
-	case "yt":
-		pool = p.YT
-	case "gg":
-		pool = p.GG
-	case "tg":
-		pool = p.TG
-	case "www":
-		pool = p.WW
-	}
+	pool := p.List[site]
 	allowed := false
 	for _, n := range pool {
 		if n == req.N {
@@ -2000,6 +1922,7 @@ type MatrixRow struct {
 	GG   int    `json:"gg"`
 	TG   int    `json:"tg"`
 	WW   int    `json:"ww"`
+	GH   int    `json:"gh"`
 }
 
 // 最近一次全量矩阵结果。池子是有限的，节点大面积失效时池内会全死，
@@ -2034,6 +1957,11 @@ const (
 	probeMaxWait    = 12 * time.Second // 单个探测最多等令牌 12 秒。3 秒会让排队中的请求被大批判死（假阴性），
 	// 限速本身不变（仍 6/s），只是允许请求多等一会儿，不增加对节点的压力
 	coolSec = 300 // 失败节点冷却 5 分钟：30 分钟太长，一次抖动就会让好节点半小时不参与
+
+	// dailyKeepDays 每日文件型订阅的合并保留天数。
+	// 上游每天发一份，5 天足够覆盖偶发断更（断 1~2 天仍有老节点兜底），
+	// 又不会把过期节点留太久。
+	dailyKeepDays = 5
 )
 
 // probeGate 令牌桶，平滑探测速率，防止瞬时并发形成"一次全压"
@@ -2301,7 +2229,7 @@ func matrixRun() []MatrixRow {
 	names := listNodes()
 	if len(names) == 0 {
 		// 节点表空（配置正在重建、或模块被关掉时核心拉不到 proxies）时
-		// 绝不能跑一轮"0 个节点"的矩阵：那会刷新时间戳、误导四池判断。
+		// 绝不能跑一轮"0 个节点"的矩阵：那会刷新时间戳、误导五池判断。
 		mxMu.Lock()
 		mxRunning = false
 		mxMu.Unlock()
@@ -2362,21 +2290,13 @@ func matrixRun() []MatrixRow {
 		{siteTG, urlTG},
 		{siteYT, urlYT},
 		{siteWW, urlWWW},
+		{siteGH, urlGH},
 	}
 	// 上轮四站全灭的节点本轮只打一枪，站点按"测速轮次"轮换：
 	// 每按一次全量测速轮次 +1，四轮之内一定换站复检到（不是抽样，节点全都测）。
 	round := int(atomic.AddInt32(&mxRound, 1))
 	setDelay := func(row *MatrixRow, site, d int) { // 同时写进唯一健康表
-		switch site {
-		case siteGG:
-			row.GG = d
-		case siteTG:
-			row.TG = d
-		case siteYT:
-			row.YT = d
-		case siteWW:
-			row.WW = d
-		}
+		setRowDelay(row, site, d)
 		hSetSite(row.Name, site, d)
 	}
 
@@ -2411,12 +2331,12 @@ func matrixRun() []MatrixRow {
 			// 单节点判活总预算 14 秒：余额不足就不再开新枪。
 			// 死节点原来要 5 站 × 5 秒（25 秒）全等一遍，是全量测速慢的主因。
 			// 单节点预算：上轮全灭的 14 秒（只打一枪，够用）；
-			// 上轮还活着的给 20 秒，四个站每个 5 秒都能轮到，
+			// 上轮还活着的给 25 秒，五个站每个 5 秒都能轮到，
 			// 避免"刚变慢一下"的好节点被预算截断记成不通。
 			bud := 14
 			for s := 0; s < siteN; s++ {
 				if d, ok := hSite(names[i], s); ok && d > 0 {
-					bud = 20
+					bud = 25
 					break
 				}
 			}
@@ -2444,7 +2364,7 @@ func matrixRun() []MatrixRow {
 				}
 			}
 			alive[i] = hit
-			// 节点级成败：四个站点一个都不通才算死，避免"只通 TG"被整体冷却
+			// 节点级成败：五个站点一个都不通才算死，避免"只通 TG"被整体冷却
 			if hit {
 				hOK(names[i])
 			} else {
@@ -2561,313 +2481,7 @@ func matrixHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]interface{}{"rows": rows, "running": running, "ok": map[string]int{"yt": yt, "gg": gg, "tg": tg, "www": www}})
 }
 
-// 开机恢复：直接用磁盘上的池重建组，不跑矩阵。
-// 全量矩阵受限速约束要数分钟，开机时跑它等于开局几分钟没有可用池。
-// 池是状态真源，磁盘有就直接用；矩阵只用于“重测刷新”。
-func applyPoolsFromDisk() int {
-	p := loadPools()
-	total := len(p.YT) + len(p.GG) + len(p.TG) + len(p.WW)
-	if total == 0 {
-		return 0
-	}
-	mu.Lock()
-	err := setGroupProxies(p.YT, p.GG, p.TG, p.WW, nil)
-	mu.Unlock()
-	if err != nil {
-		logf("boot restore pools failed: %v", err)
-		return 0
-	}
-	logf("boot restore pools ok yt=%d gg=%d tg=%d www=%d", len(p.YT), len(p.GG), len(p.TG), len(p.WW))
-	return total
-}
-
-func setGroupProxies(yt, gg, tg, www, all []string) error {
-	b, err := os.ReadFile(pth("config.yaml"))
-	if err != nil {
-		return err
-	}
-	var cfg map[string]interface{}
-	if err := yaml.Unmarshal(b, &cfg); err != nil {
-		return err
-	}
-	if gs, ok := cfg["proxy-groups"].([]interface{}); ok {
-		for _, g := range gs {
-			gm, ok := g.(map[string]interface{})
-			if !ok {
-				continue
-			}
-			name, _ := gm["name"].(string)
-			var pick []string
-			switch name {
-			case "AUTO-YT":
-				pick = yt
-			case "AUTO-GG":
-				pick = gg
-			case "AUTO-TG":
-				pick = tg
-			case "AUTO-WWW":
-				pick = www
-			default:
-				continue
-			}
-			if len(pick) == 0 {
-				pick = all
-			}
-			gm["type"] = "select"
-			delete(gm, "url")
-			delete(gm, "interval")
-			delete(gm, "tolerance")
-			delete(gm, "timeout")
-			delete(gm, "expected-status")
-			delete(gm, "lazy")
-			gm["proxies"] = pick
-		}
-	}
-	out, err := yaml.Marshal(cfg)
-	if err != nil {
-		return err
-	}
-	if err := writeFileAtomic(pth("config.yaml"), out, 0644); err != nil {
-		return err
-	}
-	body, _ := json.Marshal(map[string]string{"path": pth("config.yaml")})
-	ctrl("PUT", "/configs?force=true", body)
-	// force 重载会把每个组的当前选择重置成第一个候选，而第一个往往就是刚被换掉的死节点。
-	// 重载后立刻按实测延迟把四个组拨回可用节点，否则会出现“刚切好又被重置”的循环。
-	restoreGroupChoice("AUTO-YT", yt)
-	restoreGroupChoice("AUTO-GG", gg)
-	restoreGroupChoice("AUTO-TG", tg)
-	restoreGroupChoice("AUTO-WWW", www)
-	return nil
-}
-
-func restoreGroupChoice(group string, list []string) {
-	best := ""
-	bestD := 1 << 30
-	for _, n := range list {
-		if d, ok := nodeAlive(n); ok && d > 0 && d < bestD {
-			best, bestD = n, d
-		}
-	}
-	if best == "" {
-		return
-	}
-	b, _ := json.Marshal(map[string]string{"name": best})
-	ctrl("PUT", "/proxies/"+group, b)
-}
-
-// 保护位：新测出的节点先占位，空位用上一轮池里的成员按原顺序补满。
-// 只有连续两次没测通（Fail>=2）的才真正踢出，避免一次探测抖动就把池子清空。
-func poolKeepOld(fresh, old []string, site int, label string) []string {
-	if len(old) == 0 || len(fresh) >= poolCap {
-		return fresh
-	}
-	seen := make(map[string]bool, len(fresh))
-	for _, n := range fresh {
-		seen[n] = true
-	}
-	kept := 0
-	for _, n := range old {
-		if len(fresh) >= poolCap {
-			break
-		}
-		if seen[n] || hFailCount(n) >= 2 {
-			continue
-		}
-		seen[n] = true
-		fresh = append(fresh, n)
-		kept++
-	}
-	if kept > 0 {
-		logf("apply: %s 池保留旧节点 %d 个（新测 %d 个，连续两次不通才踢）", label, kept, len(fresh)-kept)
-	}
-	return fresh
-}
-
-func applyMatrix() (map[string]int, error) {
-	loadSec()
-	// 先记下当前四池，一会儿当"保护位"用：测速结果偏少时不至于把池子削空
-	oldP := loadPools()
-	rows := matrixRun()
-	if len(rows) == 0 {
-		return nil, fmt.Errorf("没有节点")
-	}
-	all := make([]string, 0, len(rows))
-	for _, x := range rows {
-		all = append(all, x.Name)
-	}
-	sortRows := func(get func(MatrixRow) int) []string {
-		rs := make([]MatrixRow, 0, len(rows))
-		for _, x := range rows {
-			if get(x) > 0 {
-				rs = append(rs, x)
-			}
-		}
-		// 同延迟下优先 TLS 系节点，但不再因为"没有 TLS"就把节点排除进池：
-		// 纯 SS 只要能通这一站，就该进这一站的池，否则大量可用节点被白扔。
-		sort.Slice(rs, func(i, j int) bool {
-			si, sj := getSec(rs[i].Name), getSec(rs[j].Name)
-			if si != sj {
-				return si > sj
-			}
-			return get(rs[i]) < get(rs[j])
-		})
-		out := make([]string, 0, len(rs))
-		for _, x := range rs {
-			out = append(out, x.Name)
-		}
-		// 不再兜底补"别的站能通"的节点：对该站点来说它就是连不通的，
-		// 进池只会让 keepOrSet 挂在死节点上反复切。宁可为空也不放不可用节点。
-		return out
-	}
-	yt := sortRows(func(x MatrixRow) int { return x.YT })
-	gg := sortRows(func(x MatrixRow) int { return x.GG })
-	tg := sortRows(func(x MatrixRow) int { return x.TG })
-	www := sortRows(func(x MatrixRow) int { return x.WW })
-	if len(yt) > poolCap {
-		yt = yt[:poolCap]
-	}
-	if len(gg) > poolCap {
-		gg = gg[:poolCap]
-	}
-	if len(tg) > poolCap {
-		tg = tg[:poolCap]
-	}
-	if len(www) > poolCap {
-		www = www[:poolCap]
-	}
-	// 共享核心：至少覆盖 3 个目标、TLS 系、平均延迟达标的最快节点，四组共用并排在最前
-	type shareRow struct {
-		name string
-		avg  int
-	}
-	var shares []shareRow
-	for _, x := range rows {
-		cnt, sum := 0, 0
-		if x.YT > 0 {
-			cnt++
-			sum += x.YT
-		}
-		if x.GG > 0 {
-			cnt++
-			sum += x.GG
-		}
-		if x.TG > 0 {
-			cnt++
-			sum += x.TG
-		}
-		if x.WW > 0 {
-			cnt++
-			sum += x.WW
-		}
-		// 共享核心：至少覆盖 2 个目标、平均延迟达标的最快节点，四组共用并排在最前。
-		// 不要求必须 TLS：能同时通多个站的节点就该共享。
-		if cnt >= 2 {
-			if avg := sum / cnt; avg <= 1500 {
-				shares = append(shares, shareRow{x.Name, avg})
-			}
-		}
-	}
-	sort.Slice(shares, func(i, j int) bool { return shares[i].avg < shares[j].avg })
-	shareList := make([]string, 0, poolCap)
-	for _, s := range shares {
-		if len(shareList) >= poolCap {
-			break
-		}
-		shareList = append(shareList, s.name)
-	}
-	// 共享节点排在前面，但整池总量硬卡在 poolCap，超出的直接丢弃，
-	// 不允许"共享 6 个 + 各站 5 个"这种叠加把池撑爆。
-	mergePool := func(base, extra []string) []string {
-		out := make([]string, 0, poolCap)
-		seen := map[string]bool{}
-		push := func(list []string) {
-			for _, n := range list {
-				if len(out) >= poolCap {
-					return
-				}
-				if seen[n] {
-					continue
-				}
-				seen[n] = true
-				out = append(out, n)
-			}
-		}
-		push(extra)
-		push(base)
-		return out
-	}
-	yt = mergePool(shareList, yt)
-	gg = mergePool(shareList, gg)
-	tg = mergePool(shareList, tg)
-	www = mergePool(shareList, www)
-	yt = poolKeepOld(yt, oldP.YT, siteYT, "YT")
-	gg = poolKeepOld(gg, oldP.GG, siteGG, "GG")
-	tg = poolKeepOld(tg, oldP.TG, siteTG, "TG")
-	www = poolKeepOld(www, oldP.WW, siteWW, "WW")
-	mu.Lock()
-	snap, snapErr := snapBegin("apply")
-	err := setGroupProxies(yt, gg, tg, www, all)
-	if err == nil {
-		p := loadPools()
-		p.YT, p.GG, p.TG, p.WW = yt, gg, tg, www
-		p.Share = shareList
-		p.Cursor = 0
-		p.LastApply = ts("2006-01-02 15:04:05")
-		lastReload = time.Now()
-		savePools(p)
-	}
-	mu.Unlock()
-	if err != nil {
-		if snapErr == nil {
-			snapRollback(snap)
-		}
-		return nil, err
-	}
-	// 事务验证：配置写坏 / 组缺失 / 核心不可用，一律整体回退到应用前的快照
-	if verr := txnVerify(); verr != nil {
-		logf("apply verify failed: %v -> rollback", verr)
-		if snapErr == nil {
-			snapRollback(snap)
-		}
-		restartCore()
-		return nil, verr
-	}
-	keepOrSet := func(gname, key, first string, list []string) {
-		cur := groupNow(gname)
-		if cur != "" {
-			inPool := false
-			for _, n := range list {
-				if n == cur {
-					inPool = true
-					break
-				}
-			}
-			// 只在新池内、且对该站点确实可用，才保持不动；
-			// 若它已从可用列表里掉出去，直接换池首，避免挂在死节点上等切换器
-			if inPool && nodeAliveFor(key, cur) {
-				return
-			}
-		}
-		setGroupNow(gname, first)
-	}
-	if len(yt) > 0 {
-		keepOrSet("AUTO-YT", "yt", yt[0], yt)
-	}
-	if len(gg) > 0 {
-		keepOrSet("AUTO-GG", "gg", gg[0], gg)
-	}
-	if len(tg) > 0 {
-		keepOrSet("AUTO-TG", "tg", tg[0], tg)
-	}
-	if len(www) > 0 {
-		keepOrSet("AUTO-WWW", "www", www[0], www)
-	}
-	logf("matrix applied: yt=%d gg=%d tg=%d www=%d share=%d", len(yt), len(gg), len(tg), len(www), len(shareList))
-	return map[string]int{"yt": len(yt), "gg": len(gg), "tg": len(tg), "www": len(www), "share": len(shareList)}, nil
-}
-
-// 一键救急：重拉全部订阅 → 全量测速 → 自动把可用节点灌进四个池并切过去。
+// 一键救急：重拉全部订阅 → 全量测速 → 自动把可用节点灌进五个池并切过去。
 // 整个过程异步跑，页面轮询 state.revive 看进度，绝不让请求挂着。
 var (
 	rvMu    sync.Mutex
@@ -2964,7 +2578,7 @@ func reviveHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]interface{}{"ok": true, "running": true})
 }
 
-// reviveRun 只做全量测速 + 重排四池，不联网重拉订阅。
+// reviveRun 只做全量测速 + 重排五池，不联网重拉订阅。
 // 订阅拉取统一交给自动更新（autoUpdate），避免手动重拉和自动更新抢同一批源。
 func reviveRun() {
 	defer func() {
@@ -2982,7 +2596,7 @@ func reviveRun() {
 
 	rvSet("test", "开始全量测速（不重拉订阅，约 3-6 分钟）")
 	stopTick := startRvTicker("全量测速")
-	res, err := applyMatrix()
+	_, err := applyMatrix()
 	stopTick()
 	if err != nil {
 		rvSet("fail", "测速/应用失败："+err.Error())
@@ -2990,22 +2604,19 @@ func reviveRun() {
 	}
 	after := loadPools()
 	chg := 0
-	for _, pair := range [][2][]string{
-		{before.YT, after.YT}, {before.GG, after.GG}, {before.TG, after.TG}, {before.WW, after.WW},
-	} {
+	for s := 0; s < siteN; s++ {
 		m := map[string]bool{}
-		for _, x := range pair[0] {
+		for _, x := range before.List[s] {
 			m[x] = true
 		}
-		for _, x := range pair[1] {
+		for _, x := range after.List[s] {
 			if !m[x] {
 				chg++
 			}
 		}
 	}
 	logf("speedtest: 全量测速完成，新进池%d", chg)
-	rvSet("done", fmt.Sprintf("全量测速完成，新进池 %d 个 ｜ YT %d / GG %d / TG %d / WW %d",
-		chg, res["yt"], res["gg"], res["tg"], res["www"]))
+	rvSet("done", fmt.Sprintf("全量测速完成，新进池 %d 个 ｜ %s", chg, poolSummary(after)))
 }
 
 func applyHandler(w http.ResponseWriter, r *http.Request) {
@@ -3198,8 +2809,7 @@ func importRun(label string) {
 		rvSet("fail", "测速/应用失败："+err.Error())
 		return
 	}
-	rvSet("done", fmt.Sprintf("%s 完成：%d 个节点 ｜ YT %d / GG %d / TG %d / WW %d",
-		label, total, res["yt"], res["gg"], res["tg"], res["www"]))
+	rvSet("done", fmt.Sprintf("%s 完成：%d 个节点 ｜ %s", label, total, resLine(res)))
 }
 
 func afterBuild() {
@@ -3209,43 +2819,10 @@ func afterBuild() {
 	}
 }
 
-type Pools struct {
-	V         int      `json:"v"`
-	YT        []string `json:"yt"`
-	GG        []string `json:"gg"`
-	TG        []string `json:"tg"`
-	WW        []string `json:"www"`
-	Share     []string `json:"share"`
-	Cursor    int      `json:"cursor"`
-	LastApply string   `json:"last_apply"`
-}
 
-// 状态 schema 版本。改了字段语义就 +1，loadPools 据此判断能否直接使用。
-const poolSchemaV = 2
 
-const poolCap = 5
 
-const poolFloor = 5
 
-var lastReload time.Time
-
-func loadPools() Pools {
-	var p Pools
-	b, err := os.ReadFile(pth("pools.json"))
-	if err == nil {
-		if json.Unmarshal(b, &p) != nil {
-			// 真损坏（半截 JSON / 掉电写坏）：留档后回退默认，绝不让坏状态带着跑
-			os.Rename(pth("pools.json"), pth("pools.json.corrupt"))
-			logf("pools.json corrupt (%dB), backed up and reset", len(b))
-			p = Pools{}
-		} else if p.V > 0 && p.V != poolSchemaV {
-			// 已知的旧版本：能读就用，补齐版本号，避免误清用户池
-			logf("pools.json old schema v%d -> v%d", p.V, poolSchemaV)
-		}
-	}
-	p.V = poolSchemaV
-	return p
-}
 
 // 原子写：先写同目录临时文件并 fsync，再 rename 覆盖。
 // 直接 os.WriteFile 是"先截断再写"，Android 上随时可能被 LMK 杀掉或掉电，
@@ -3427,142 +3004,6 @@ func selfHealOnBoot() {
 		}
 	}
 	logf("boot self-heal: config unusable and no valid snapshot, will rebuild on next build")
-}
-
-func savePools(p Pools) {
-	b, _ := json.Marshal(p)
-	writeFileAtomic(pth("pools.json"), b, 0644)
-}
-
-// 节点对外延迟快照：四个站点里最快的那个。仅用于展示与日志，
-// 判活/进出池一律按站点查 hSite，不能用这个合并值顶替。
-// 单节点对外延迟。ok=false 表示一个站点都没测过。
-func nodeAlive(n string) (int, bool) {
-	healthMu.RLock()
-	var h *nodeHealth
-	if x := healthMap[n]; x != nil {
-		cp := *x
-		h = &cp
-	}
-	healthMu.RUnlock()
-	if h == nil {
-		return 0, false
-	}
-	best, known := 0, false
-	for _, d := range h.Site {
-		if d != 0 {
-			known = true
-		}
-		if d > 0 && (best == 0 || d < best) {
-			best = d
-		}
-	}
-	if !known {
-		return 0, false
-	}
-	if best > 0 {
-		return best, true
-	}
-	return -1, true
-}
-
-// 池修剪只看这一站的实测结果：测过不通(-1)立刻踢，没测过(0)不算死。
-func prunePool(list []string, site int, changed *bool) []string {
-	if len(list) == 0 {
-		return list
-	}
-	keep := make([]string, 0, len(list))
-	for _, n := range list {
-		if d, known := hSite(n, site); known && d < 0 {
-			*changed = true
-			continue
-		}
-		keep = append(keep, n)
-	}
-	return keep
-}
-
-// 补池只替换"这一站已经测死不用的"节点，池满且都活着就不动，
-// 避免每轮都重载配置（重载会把组选择重置回第一个候选）。
-func addBest(pool []string, node string, site int) ([]string, bool) {
-	for _, x := range pool {
-		if x == node {
-			return pool, false
-		}
-	}
-	if len(pool) >= poolCap {
-		worst := -1
-		for i, x := range pool {
-			if d, known := hSite(x, site); known && d < 0 {
-				worst = i
-				break
-			}
-		}
-		if worst < 0 {
-			return pool, false
-		}
-		pool[worst] = node
-		return pool, true
-	}
-	pool = append(pool, node)
-	return pool, true
-}
-
-func poolUsable(list []string, site int) bool {
-	for _, n := range list {
-		if d, known := hSite(n, site); known && d > 0 {
-			return true
-		}
-	}
-	return false
-}
-
-// 该站实测可用里挑最快的 n 个：延迟差 30% 以内再比协议等级。
-func bestN(all []string, site, n int) []string {
-	ls := hUsable(site, all)
-	sort.SliceStable(ls, func(i, j int) bool {
-		di, dj := ls[i].Delay, ls[j].Delay
-		if di*100 < dj*70 {
-			return true
-		}
-		if dj*100 < di*70 {
-			return false
-		}
-		si, sj := getSec(ls[i].Name), getSec(ls[j].Name)
-		if si != sj {
-			return si > sj
-		}
-		return di < dj
-	})
-	out := make([]string, 0, n)
-	for i := 0; i < len(ls) && i < n; i++ {
-		out = append(out, ls[i].Name)
-	}
-	return out
-}
-
-func inPool(p Pools, n string) bool {
-	for _, x := range p.YT {
-		if x == n {
-			return true
-		}
-	}
-	for _, x := range p.GG {
-		if x == n {
-			return true
-		}
-	}
-	for _, x := range p.TG {
-		if x == n {
-			return true
-		}
-	}
-	for _, x := range p.WW {
-		if x == n {
-			return true
-		}
-	}
-	return false
 }
 
 // 电源状态只有两级，刻意不做多级：
@@ -3916,264 +3357,6 @@ func switcherLoop() {
 		}
 		switcherTick()
 	}
-}
-
-// 池内复测：池成员的健康数据超过 poolVerifyTTL 没更新就重测一遍。
-// 以前只有全量测速和"当前选中节点"会写健康表，池里非当前成员死了也没人发现，
-// 于是一直挂在池里直到下次全量测速——这是"不可用节点不立即踢出"的根因。
-// 复测走同一个令牌桶，单轮最多 6 个节点，四站各一枪，失败再补一枪才算死。
-// TTL 取 180 秒：死节点最长 3 分钟内被发现踢出，又不至于把探测频率拉高到引发上游反制。
-func verifyPoolMembers(p *Pools) {
-	const poolVerifyTTL = 180
-	now := time.Now().Unix()
-	seen := make(map[string]bool)
-	var names []string
-	for site := 0; site < siteN; site++ {
-		for _, n := range *poolList(p, site) {
-			if seen[n] {
-				continue
-			}
-			if at := hAtOf(n); at > 0 && now-at < poolVerifyTTL {
-				continue
-			}
-			if hCooling(n) {
-				continue
-			}
-			seen[n] = true
-			names = append(names, n)
-		}
-	}
-	if len(names) == 0 {
-		return
-	}
-	if len(names) > 6 {
-		names = names[:6]
-	}
-	var wg sync.WaitGroup
-	for _, node := range names {
-		wg.Add(1)
-		go func(node string) {
-			defer wg.Done()
-			for site := 0; site < siteN; site++ {
-				d := probeCoreT(node, siteURL[site], true, 4000)
-				if d < 0 {
-					// 复核一枪：单次超时可能只是抖动，连续两次不通才算死
-					d = probeCoreT(node, siteURL[site], true, 2500)
-				}
-				switch {
-				case d > 0:
-					hSetSite(node, site, d)
-				case d < 0:
-					hSetSite(node, site, -1)
-				}
-			}
-		}(node)
-	}
-	wg.Wait()
-	logf("pool verify: 复测 %d 个池内节点", len(names))
-}
-
-// 补池：每站独立判断。修剪按本站实测，补充只收本站实测可用的节点，
-// 补不到就空着等下一轮（用户明确要求：宁可不占位，也不塞连不通的）。
-func poolLoop() {
-	for {
-		if _, err := os.Stat(disabledF); err == nil {
-			time.Sleep(30 * time.Second)
-			continue
-		}
-		// 全量测速期间让路：两路同时探测会抢令牌桶，把真能用的节点挤成"跳过"
-		if atomic.LoadInt32(&matrixActive) == 1 {
-			time.Sleep(10 * time.Second)
-			continue
-		}
-		p := loadPools()
-		// 先把池里数据过期的成员实测一遍，死了的下面 prune 立刻踢
-		verifyPoolMembers(&p)
-		before := poolTotal(p)
-		changed := false
-		wasIn := map[string]bool{}
-		for site := 0; site < siteN; site++ {
-			for _, n := range *poolList(&p, site) {
-				wasIn[n] = true
-			}
-		}
-
-		p.YT = prunePool(p.YT, siteYT, &changed)
-		p.GG = prunePool(p.GG, siteGG, &changed)
-		p.TG = prunePool(p.TG, siteTG, &changed)
-		p.WW = prunePool(p.WW, siteWW, &changed)
-		p.YT, p.GG = capList(p.YT, &changed), capList(p.GG, &changed)
-		p.TG, p.WW = capList(p.TG, &changed), capList(p.WW, &changed)
-		kicked := poolTotal(p) < before
-
-		all := listNodes()
-		// 已知可用、只是没进池的，直接补，不花探测
-		supplement := func() {
-			for site := 0; site < siteN; site++ {
-				list := poolList(&p, site)
-				for _, it := range hUsable(site, all) {
-					if len(*list) >= poolCap {
-						break
-					}
-					if np, ch := addBest(*list, it.Name, site); ch {
-						*list = np
-						changed = true
-					}
-				}
-			}
-		}
-		supplement()
-
-		full := true
-		for site := 0; site < siteN; site++ {
-			if len(*poolList(&p, site)) < poolCap {
-				full = false
-			}
-		}
-		usableAll := true
-		for site := 0; site < siteN; site++ {
-			if !poolUsable(*poolList(&p, site), site) {
-				usableAll = false
-			}
-		}
-
-		wait := 30 * time.Second
-		if full && usableAll {
-			wait = 300 * time.Second // 满且都活：长静默，别乱动
-		} else if kicked || !full {
-			wait = 8 * time.Second // 刚踢人或还有空位：尽快补
-		}
-
-		// 只要有空位、或某个站点还没有可用节点，就实测一批候选。
-		// 候选优先取池内还没测过的节点（它们占着位子却没验证），其余按游标轮转。
-		// 每批最多 8 个 × 4 站点，配合令牌桶 ≤6/s，不会连打。
-		if !full || !usableAll {
-			cand := make([]string, 0, len(all))
-			for _, n := range all {
-				if hCooling(n) {
-					continue
-				}
-				pending := false
-				for site := 0; site < siteN; site++ {
-					if d, _ := hSite(n, site); d == 0 {
-						pending = true
-						break
-					}
-				}
-				if pending {
-					if inPool(p, n) {
-						cand = append([]string{n}, cand...) // 池内的排最前
-					} else {
-						cand = append(cand, n)
-					}
-				}
-			}
-			if len(cand) > 0 {
-				n := 8
-				if len(cand) < n {
-					n = len(cand)
-				}
-				batch := make([]string, 0, n)
-				for k := 0; k < n; k++ {
-					batch = append(batch, cand[(p.Cursor+k)%len(cand)])
-				}
-				p.Cursor = (p.Cursor + n) % len(cand)
-				var wg sync.WaitGroup
-				for _, node := range batch {
-					wg.Add(1)
-					go func(node string) {
-						defer wg.Done()
-						best := 0
-						for site := 0; site < siteN; site++ {
-							d := probeCoreT(node, siteURL[site], false, 5000)
-							switch {
-							case d > 0:
-								hSetSite(node, site, d)
-								if best == 0 || d < best {
-									best = d
-								}
-							case d < 0:
-								hSetSite(node, site, -1)
-							}
-						}
-						// 整节点没有任何站点可通才算失败，避免"只通 TG"的节点被冷却
-						if best > 0 {
-							hOK(node)
-						} else {
-							hFail(node)
-						}
-					}(node)
-				}
-				wg.Wait()
-				supplement()
-			}
-		}
-
-		if changed {
-			bad := false
-			for site := 0; site < siteN; site++ {
-				if !poolUsable(*poolList(&p, site), site) {
-					bad = true
-				}
-			}
-			// 这一轮真的把节点踢出池了：必须立刻重载，否则死节点还留在 mihomo 组里
-			kickedNow := false
-			still := map[string]bool{}
-			for site := 0; site < siteN; site++ {
-				for _, n := range *poolList(&p, site) {
-					still[n] = true
-				}
-			}
-			for n := range wasIn {
-				if !still[n] {
-					kickedNow = true
-					break
-				}
-			}
-			if kickedNow {
-				logf("pool kick: 本轮踢出死节点并立即重载")
-			}
-			if bad || kickedNow || time.Since(lastReload) > 60*time.Second {
-				mu.Lock()
-				if err := setGroupProxies(p.YT, p.GG, p.TG, p.WW, all); err == nil {
-					lastReload = time.Now()
-					logf("pool updated: yt=%d gg=%d tg=%d www=%d", len(p.YT), len(p.GG), len(p.TG), len(p.WW))
-				}
-				mu.Unlock()
-			} else {
-				logf("pool changed, reload deferred")
-			}
-		}
-		mu.Lock()
-		savePools(p)
-		mu.Unlock()
-
-		time.Sleep(wait)
-	}
-}
-
-func poolList(p *Pools, site int) *[]string {
-	switch site {
-	case siteYT:
-		return &p.YT
-	case siteGG:
-		return &p.GG
-	case siteTG:
-		return &p.TG
-	}
-	return &p.WW
-}
-
-func poolTotal(p Pools) int {
-	return len(p.YT) + len(p.GG) + len(p.TG) + len(p.WW)
-}
-
-func capList(l []string, changed *bool) []string {
-	if len(l) > poolCap {
-		*changed = true
-		return l[:poolCap]
-	}
-	return l
 }
 
 // 从 mihomo 拉一次各节点的 history，只写显示兜底值，不参与判活。
@@ -4631,38 +3814,54 @@ func autoHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]interface{}{"on": s.AutoUp, "hours": s.Hours, "last": s.LastRun})
 }
 
+// autoLoop 订阅自动更新（整段重写版）。
+//
+// 节奏：每 5 分钟看一次，只有距上次成功拉取超过设定小时数才真拉。
+// 默认 36 小时——上游有时一天不更新，24 小时会白拉一次；
+// 36 小时既跟得上一天一更的源，又不会在断更日空转。
 func autoLoop() {
+	const tick = 5 * time.Minute
+	const defaultHours = 36
 	for {
-		time.Sleep(5 * time.Minute)
-		s := loadStore()
-		if !s.AutoUp {
+		time.Sleep(tick)
+		st := loadStore()
+		if !st.AutoUp {
 			continue
 		}
-		h := s.Hours
-		if h <= 0 {
-			h = 6
+		hours := st.Hours
+		if hours <= 0 {
+			hours = defaultHours
 		}
-		if s.LastRun != "" {
-			if t, err := time.ParseInLocation("2006-01-02 15:04:05", s.LastRun, time.Local); err == nil {
-				if time.Since(t).Hours() < float64(h) {
-					continue
-				}
-			}
+		if !autoDue(st.LastRun, hours) {
+			continue
 		}
 		logf("auto-update start")
 		mu.Lock()
 		total, failed, err := buildConfig()
 		mu.Unlock()
-		s = loadStore()
-		s.LastRun = ts("2006-01-02 15:04:05")
-		saveStore(s)
+		st = loadStore()
+		st.LastRun = ts("2006-01-02 15:04:05")
+		saveStore(st)
 		if err != nil {
 			logf("auto-update failed: %v", err)
-		} else {
-			logf("auto-update ok: nodes=%d failedSubs=%d", total, len(failed))
-			go afterBuild()
+			continue
 		}
+		logf("auto-update ok: nodes=%d failedSubs=%d", total, len(failed))
+		go afterBuild()
 	}
+}
+
+// autoDue 判断距上次自动更新是否已超过设定小时数。
+// 从未跑过（last 为空）或时间解析失败，都视为到期，立即拉一次。
+func autoDue(last string, hours int) bool {
+	if last == "" {
+		return true
+	}
+	t, err := time.ParseInLocation("2006-01-02 15:04:05", last, time.Local)
+	if err != nil {
+		return true
+	}
+	return time.Since(t) >= time.Duration(hours)*time.Hour
 }
 
 func probeLoop() {
@@ -4919,6 +4118,7 @@ func main() {
 	go verifyLoop()
 	go autoLoop()
 	go poolLoop()
+	go poolSweeper()
 	go powerLoop()
 	go switcherLoop()
 	go healthSaver()
