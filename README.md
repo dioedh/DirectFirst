@@ -1,6 +1,6 @@
 # DirectFirst
 
-单池智能出口模块：按 Google / YouTube / Telegram / GitHub 四站可达与吞吐自动选线，出口断线由内核自动顶下一条。
+单池智能出口模块：按 谷歌（Google）/ 油管（YouTube）/ Telegram / GitHub 四站可达与吞吐自动选线，出口断线由内核自动顶下一条。
 
 ## 功能
 
