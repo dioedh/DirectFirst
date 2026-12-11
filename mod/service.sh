@@ -1,27 +1,35 @@
 #!/system/bin/sh
-MODDIR=${0%/*}
+: "${MODDIR:=${0%/*}}"
 DATA=/data/adb/autoegress
 
-mkdir -p $DATA
-cp -f $MODDIR/bin/mihomo $DATA/mihomo
-chmod 755 $DATA/mihomo
-cp -f $MODDIR/bin/aeui $DATA/aeui
-chmod 755 $DATA/aeui
-cp -f $MODDIR/Country.mmdb $DATA/Country.mmdb
-cp -f $MODDIR/geoip.db $DATA/geoip.db
-cp -f $MODDIR/geosite.dat $DATA/geosite.dat
-[ -f $DATA/config.yaml ] || cp -f $MODDIR/config.yaml $DATA/config.yaml
-cp -f $MODDIR/guard.sh $DATA/guard.sh
-chmod 755 $DATA/guard.sh
+mkdir -p $DATA $DATA/run
+# 生命周期打点：verify.ps1 靠它判断本次开机这一阶段有没有真的跑起来。
+echo "$(date +%s)" > $DATA/run/svc.start
 
-# 外层哨兵也放一份到 DATA：它和 guard 互为兜底，任意一方被杀，另一方负责拉起
-cp -f $MODDIR/outer.sh $DATA/outer.sh
-chmod 755 $DATA/outer.sh
+# 原子替换：先写 .new 再 mv。cp -f 直接覆盖时掉电/磁盘满会留下半截二进制，
+# 核心就再也起不来；rename 是原子的，要么旧文件完好，要么新文件完整。
+copy_atomic() {
+  src="$1"; dst="$2"; mode="$3"
+  cp -f "$src" "$dst.new" || { rm -f "$dst.new"; return 1; }
+  chmod "$mode" "$dst.new" || { rm -f "$dst.new"; return 1; }
+  mv -f "$dst.new" "$dst"
+}
 
+copy_atomic $MODDIR/bin/mihomo $DATA/mihomo 755
+copy_atomic $MODDIR/bin/aeui $DATA/aeui 755
+# 页面是 UI 的唯一实体：每次开机都从模块同步，保证升级后看到的是新版界面。
+# 临时调样式可以直接 push 到 $DATA/page.html 后刷新，重启会被模块版覆盖回正确状态。
+[ -f $MODDIR/page.html ] && copy_atomic $MODDIR/page.html $DATA/page.html 644
+copy_atomic $MODDIR/Country.mmdb $DATA/Country.mmdb 644
+copy_atomic $MODDIR/geoip.db $DATA/geoip.db 644
+copy_atomic $MODDIR/geosite.dat $DATA/geosite.dat 644
+# 用户配置只在不存在时铺模板，绝不覆盖（里面是用户的节点与池）
+[ -f $DATA/config.yaml ] || copy_atomic $MODDIR/config.yaml $DATA/config.yaml 644
+copy_atomic $MODDIR/guard.sh $DATA/guard.sh 755
+copy_atomic $MODDIR/outer.sh $DATA/outer.sh 755
+
+# guard 与 outer 互为兜底：任意一方被杀，另一方负责拉起
 setsid sh $DATA/guard.sh run >/dev/null 2>&1 &
 setsid sh $DATA/outer.sh run >/dev/null 2>&1 &
 
-# 桌面壳 App 自检：模块升级/重刷后没装就自动装回，桌面图标不会丢
-if [ -f $MODDIR/DirectFirst.apk ]; then
-  pm list packages 2>/dev/null | grep -q com.autoegress.ui || pm install -r -g $MODDIR/DirectFirst.apk >/dev/null 2>&1
-fi
+

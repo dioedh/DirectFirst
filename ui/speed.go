@@ -1,53 +1,47 @@
 package main
 
-// 节点吞吐观测（被动）。
+// 样本层 v5（整份重写；旧的四数组模型 Now/At/Site/SiteAt/Reach/ReachAt 已删除）。
 //
-// 旧实现只有延迟一个维度，而"延迟 306ms、实际 59KB/s"的节点在延迟排序里是第一名，
-// 用户看到的就是"连着、能用、但什么都慢"。延迟测的是首字节，和带宽没有关系。
+// 旧模型把"可达"与"吞吐"拆成两列、各记各的时刻（rs / sat / rat），
+// 判一次覆盖要看两列是否同时新鲜；节点断了以后，旧的吞吐值仍能把死线
+// 撑成"可用"。新模型每条线每站只有一条记录 {ok, bps, at}：一次写入同时
+// 决定"能不能用"和"多快"，结构上不允许出现"可达但没吞吐"的半状态。
 //
-// 这里只做被动观测：每 12 秒读一次连接表，用每个节点在窗口内的流量增量算真实速率。
-// 用户在用的时候就是真实体验值，零额外流量、零打扰、也不会因为"测速目标走了别的组"
-// 而测错对象。
-//
-// 为什么不主动抽样：抽样必须经 mixed 端口发真实下载，而 mixed 端口按规则路由，
-// 目标站点永远落到同一个组（通用池），测出来的是"这条线路对通用 CDN 的带宽"，
-// 拿它去给 TG/YT 池排序会张冠李戴。要准确就得临时改组，又会打断用户现有连接。
-// 所以选路靠"用起来再测"：没数据的候选按延迟和线路历史先试，12 秒内拿到真实速率，
-// 慢就换下一条线路，收敛很快；配合线路熔断，同一机房不会被反复试。
-//
-// 观测值同时上报线路（lineReport），因为同 /24 共享出口，单点慢通常整条线慢。
+// 全局被动观测（Now/At）保留，只服务页面实时速率，不参与排名。
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 const (
-	// 速率观测有效期。超过这个时间没再观测到，就当作"未知"而不是"还快"。
-	speedTTL = 30 * time.Minute
-
-	// 低于此速率判"慢"。150KB/s ≈ 1.2Mbps，低于它刷视频、下文件都会明显卡。
-	speedBadBPS = 150 * 1024
-
-	// 高于此速率算"好"，切换时优先。
-	speedGoodBPS = 800 * 1024
-
-	// 采样窗口下限。窗口太短，增量除出来的速率全是噪声。
+	// speedTTL 样本保鲜期：超过这个时间没再观测到，就当没有样本。
+	speedTTL = 15 * time.Minute
+	// speedMinWindow 被动采样窗口下限。
 	speedMinWindow = 5 * time.Second
-
-	// 采信门槛：窗口内至少这么多字节、且速率不低于这个值。
-	// DNS 查询、心跳、页面小图标这类几 KB 的流量会算出一个假低速率，
-	// 写进去会把一个好节点判成"慢"然后换掉——只在样本够大时采信。
+	// 采信门槛。
 	speedMinBytes  = 256 * 1024
 	speedRecordBPS = 4 * 1024
+	// busyBPS 判定"正在跑大流量"的下限。
+	busyBPS = 500 << 10
 )
 
+// siteSample 一条线在一个站上的唯一记录。
+type siteSample struct {
+	OK  bool  `json:"ok,omitempty"`
+	Bps int64 `json:"b,omitempty"`
+	At  int64 `json:"a,omitempty"`
+}
+
+// speedInfo 一条线的全部观测。
 type speedInfo struct {
-	Now  int64 `json:"n"` // 最近一次观测速率 B/s
-	Best int64 `json:"b"` // 近期最好速率
-	At   int64 `json:"a"` // 观测时间（unix 秒）
+	S   [siteN]siteSample `json:"s"`
+	Now int64             `json:"n,omitempty"`
+	At  int64             `json:"a,omitempty"`
 }
 
 var (
@@ -55,30 +49,101 @@ var (
 	speedMap = map[string]*speedInfo{}
 )
 
-// speedSet 写入一次节点速率观测，并上报到线路。
-// 只接受真实节点名：连接链里还会出现 DIRECT / REJECT / GLOBAL 这类伪"节点"，
-// 写进来会凭空造出一条假线路，还会把直连带宽算进线路评分。
+func speedEntryLocked(node string) *speedInfo {
+	if si := speedMap[node]; si != nil {
+		return si
+	}
+	si := &speedInfo{}
+	speedMap[node] = si
+	return si
+}
+
+// speedSetReach 写站点可达标记，两种情况都把吞吐归零。
+//
+// 只记"本轮这一站通不通"，不沿用上一轮的吞吐：否则本轮标尺没命中、
+// 只写可达时，上一轮的旧速率会被刷新成新鲜数据，撑起虚假覆盖。
+func speedSetReach(node string, site int, v int8) {
+	if !isNodeName(node) || site < 0 || site >= siteN {
+		return
+	}
+	now := time.Now().Unix()
+	speedMu.Lock()
+	si := speedEntryLocked(node)
+	si.S[site] = siteSample{OK: v > 0, At: now}
+	si.At = now
+	speedMu.Unlock()
+}
+
+// speedSetSite 写站点实测吞吐：这一写同时把该站标成可达。
+func speedSetSite(node string, site int, bps int64) {
+	if bps <= 0 || !isNodeName(node) || site < 0 || site >= siteN {
+		return
+	}
+	now := time.Now().Unix()
+	speedMu.Lock()
+	si := speedEntryLocked(node)
+	si.S[site] = siteSample{OK: true, Bps: bps, At: now}
+	si.Now = bps
+	si.At = now
+	speedMu.Unlock()
+}
+
+// speedDropSite 该站本轮不通：整条记录清零，防止旧样本继续撑覆盖。
+func speedDropSite(node string, site int) {
+	if !isNodeName(node) || site < 0 || site >= siteN {
+		return
+	}
+	now := time.Now().Unix()
+	speedMu.Lock()
+	si := speedEntryLocked(node)
+	si.S[site] = siteSample{OK: false, At: now}
+	si.At = now
+	speedMu.Unlock()
+}
+
+// speedSet 写一次全局观测（被动采样用），不影响站点覆盖。
 func speedSet(node string, bps int64) {
 	if bps <= 0 || !isNodeName(node) {
 		return
 	}
 	now := time.Now().Unix()
 	speedMu.Lock()
-	si := speedMap[node]
-	if si == nil {
-		si = &speedInfo{}
-		speedMap[node] = si
-	}
+	si := speedEntryLocked(node)
 	si.Now = bps
-	if bps > si.Best || now-si.At > int64(speedTTL.Seconds()) {
-		si.Best = bps
-	}
 	si.At = now
 	speedMu.Unlock()
-	lineReport(node, bps)
 }
 
-// speedOf 返回节点速率与是否已知（未过期）。
+// speedSiteOf 该站实测吞吐，只在保鲜期内返回 true。
+func speedSiteOf(node string, site int) (int64, bool) {
+	if site < 0 || site >= siteN {
+		return 0, false
+	}
+	speedMu.RLock()
+	si := speedMap[node]
+	var ss siteSample
+	if si != nil {
+		ss = si.S[site]
+	}
+	speedMu.RUnlock()
+	if !ss.OK || ss.Bps <= 0 || ss.At <= 0 {
+		return 0, false
+	}
+	if time.Since(time.Unix(ss.At, 0)) > speedTTL {
+		return 0, false
+	}
+	return ss.Bps, true
+}
+
+// siteBps 该站吞吐，0 表示没有可用样本。
+func siteBps(node string, site int) int64 {
+	if v, ok := speedSiteOf(node, site); ok {
+		return v
+	}
+	return 0
+}
+
+// speedOf 全局速率与是否已知。
 func speedOf(node string) (int64, bool) {
 	speedMu.RLock()
 	si := speedMap[node]
@@ -96,45 +161,36 @@ func speedOf(node string) (int64, bool) {
 	return bps, true
 }
 
-// speedBest 节点近期最好速率；未知返回 0。
-func speedBest(node string) int64 {
+// speedAtOf 最近一次任意观测时刻。
+func speedAtOf(node string) time.Time {
 	speedMu.RLock()
 	si := speedMap[node]
-	var b int64
+	var at int64
 	if si != nil {
-		b = si.Best
+		at = si.At
 	}
 	speedMu.RUnlock()
-	return b
-}
-
-// speedForget 丢掉某节点的观测（节点重编号、换了服务器时用）。
-func speedForget(node string) {
-	speedMu.Lock()
-	delete(speedMap, node)
-	speedMu.Unlock()
-}
-
-// speedMigrate 把旧编号的观测搬到新编号。节点名按位置重排，
-// 不搬的话新编号继承不到上一版同一台服务器的实测值，而且旧名残留会被
-// 后来复用该编号的另一台服务器"继承"——那是错的数据，比没有更糟。
-func speedMigrate(from, to string) {
-	if from == "" || to == "" || from == to {
-		return
+	if at == 0 {
+		return time.Time{}
 	}
-	speedMu.Lock()
-	src := speedMap[from]
-	if src != nil {
-		cp := *src
-		if cur := speedMap[to]; cur == nil || cur.At < cp.At {
-			speedMap[to] = &cp
-		}
-		delete(speedMap, from)
-	}
-	speedMu.Unlock()
+	return time.Unix(at, 0)
 }
 
-// speedKeepOnly 只保留指定编号的观测（重建配置后清理幽灵）。
+// speedFresh 最近 d 时间内是否观测到过吞吐。
+func speedFresh(node string, d time.Duration) bool {
+	t := speedAtOf(node)
+	return !t.IsZero() && time.Since(t) <= d
+}
+
+// globalSample 全局口径的同一个数（KB/s）。
+func globalSample(node string) int {
+	if bps, ok := speedOf(node); ok && bps > 0 {
+		return int(bps / 1024)
+	}
+	return 0
+}
+
+// speedKeepOnly 只保留指定节点名的观测。
 func speedKeepOnly(keep map[string]bool) {
 	speedMu.Lock()
 	for k := range speedMap {
@@ -145,16 +201,97 @@ func speedKeepOnly(keep map[string]bool) {
 	speedMu.Unlock()
 }
 
+// speedLatestAt 全表最近一次写入时刻，页面"数据多新"只认它。
+func speedLatestAt() time.Time {
+	speedMu.RLock()
+	defer speedMu.RUnlock()
+	var maxAt int64
+	for _, si := range speedMap {
+		if si == nil {
+			continue
+		}
+		if si.At > maxAt {
+			maxAt = si.At
+		}
+		for s := 0; s < siteN; s++ {
+			if si.S[s].At > maxAt {
+				maxAt = si.S[s].At
+			}
+		}
+	}
+	if maxAt == 0 {
+		return time.Time{}
+	}
+	return time.Unix(maxAt, 0)
+}
+
+// liveStats 实时可用统计，与排序同一口径（statOf）。
+func liveStats() (int, string) {
+	ts := ""
+	if at := speedLatestAt(); !at.IsZero() {
+		ts = at.In(cstZone).Format("01-02 15:04")
+	}
+	// 池内成员就是模块当下真正在用的线：样本过了 TTL 只代表"这段时间没测"，
+	// 不代表线废。原来按"15 分钟内测过"统计，一过 TTL 首页就显示 0/828，
+	// 用户以为节点全废（实测那一刻出口 gstatic 204、youtube 200 都是通的）。
+	if n := len(loadPools().Rank); n > 0 {
+		return n, ts
+	}
+	return aliveCount(speedSnapshot(), listNodes()), ts
+}
+
+// speedSnap 冻结样本表：排序、落盘、显示读同一份。
+type speedSnap map[string]speedInfo
+
+func speedSnapshot() speedSnap {
+	speedMu.RLock()
+	m := make(speedSnap, len(speedMap))
+	for k, si := range speedMap {
+		if si != nil {
+			m[k] = *si
+		}
+	}
+	speedMu.RUnlock()
+	return m
+}
+
+func speedSaveSnap(m speedSnap) {
+	writeJSONFile(pth("speed.json"), map[string]speedInfo(m))
+}
+
+// speedLoad 载入样本。旧模型格式（rs / sat / ss 数组）不兼容，整份作废。
+func speedLoad() {
+	b, err := os.ReadFile(pth("speed.json"))
+	if err != nil || len(b) == 0 {
+		return
+	}
+	if bytes.Contains(b, []byte(`"rs"`)) || bytes.Contains(b, []byte(`"sat"`)) || bytes.Contains(b, []byte(`"ss"`)) {
+		_ = os.Remove(pth("speed.json"))
+		return
+	}
+	var doc map[string]speedInfo
+	if json.Unmarshal(b, &doc) != nil || doc == nil {
+		return
+	}
+	speedMu.Lock()
+	speedMap = make(map[string]*speedInfo, len(doc))
+	for k, v := range doc {
+		cp := v
+		speedMap[k] = &cp
+	}
+	speedMu.Unlock()
+}
+
 // ---------------- 被动采样 ----------------
 
 var (
 	snapMu    sync.Mutex
 	snapAt    time.Time
 	snapBytes = map[string]int64{}
+	busyAt    atomic.Int64
 )
 
 // observeSpeeds 用两次连接表快照的差值算每个节点的真实速率。
-// 只统计窗口内有流量的节点；空闲节点保留上次观测值（最多 30 分钟）。
 func observeSpeeds() {
 	list := listConns()
 	now := time.Now()
@@ -190,39 +327,26 @@ func observeSpeeds() {
 	}
 	snapBytes = next
 	snapAt = now
+	var totalBPS int64
 	for n, b := range perNode {
+		bps := int64(float64(b) / dt)
+		totalBPS += bps
 		if b < speedMinBytes {
 			continue
 		}
-		bps := int64(float64(b) / dt)
 		if bps >= speedRecordBPS {
 			speedSet(n, bps)
 		}
 	}
+	if totalBPS >= busyBPS {
+		busyAt.Store(now.Unix())
+	}
 }
 
-// ---------------- 持久化 ----------------
-
-func speedSave() {
-	speedMu.RLock()
-	doc := make(map[string]*speedInfo, len(speedMap))
-	for k, v := range speedMap {
-		cp := *v
-		doc[k] = &cp
-	}
-	speedMu.RUnlock()
-	writeJSONFile(pth("speed.json"), doc)
-	lineSave()
-}
-
-func speedLoad() {
-	var doc map[string]*speedInfo
-	if readJSONFile(pth("speed.json"), &doc) != nil || doc == nil {
-		return
-	}
-	speedMu.Lock()
-	speedMap = doc
-	speedMu.Unlock()
+// busyRecently 最近 45 秒内是否跑过大流量。
+func busyRecently() bool {
+	t := busyAt.Load()
+	return t > 0 && time.Now().Unix()-t < 45
 }
 
 // ---------------- 小工具 ----------------
@@ -230,9 +354,13 @@ func speedLoad() {
 func writeJSONFile(path string, v interface{}) {
 	b, err := json.Marshal(v)
 	if err != nil {
+		logf("json: 序列化失败 %s: %v", path, err)
 		return
 	}
-	_ = writeFileAtomic(path, b, 0644)
+	if err := writeFileAtomic(path, b, 0644); err != nil {
+		// 样本文件写不进去，重启后就只能从空样本开始重测；必须留痕。
+		logf("json: 落盘失败 %s: %v", path, err)
+	}
 }
 
 func readJSONFile(path string, v interface{}) error {

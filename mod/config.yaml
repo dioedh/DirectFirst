@@ -56,19 +56,7 @@ mode: rule
 proxies: []
 
 proxy-groups:
-    - name: AUTO-YT
-      proxies:
-        - DIRECT
-      type: fallback
-    - name: AUTO-GG
-      proxies:
-        - DIRECT
-      type: fallback
-    - name: AUTO-TG
-      proxies:
-        - DIRECT
-      type: fallback
-    - name: AUTO-WWW
+    - name: AUTO
       proxies:
         - DIRECT
       type: fallback
@@ -79,36 +67,25 @@ rule-providers:
         interval: 20
         path: ./rules/direct-fail.yaml
         type: file
-    failed-ip:
-        behavior: ipcidr
-        interval: 20
-        path: ./rules/direct-fail-ip.yaml
-        type: file
-    ok:
+    cn-domain:
         behavior: domain
+        format: yaml
         interval: 20
-        path: ./rules/direct-ok.yaml
-        type: file
-    ok-ip:
-        behavior: ipcidr
-        interval: 20
-        path: ./rules/direct-ok-ip.yaml
+        path: ./rules/cn-domain.yaml
         type: file
 rules:
-    - RULE-SET,ok,DIRECT
-    - RULE-SET,ok-ip,DIRECT
-    - GEOSITE,telegram,AUTO-TG
-    - GEOSITE,youtube,AUTO-YT
-    - GEOSITE,google,AUTO-GG
-    - IP-CIDR,91.108.0.0/16,AUTO-TG,no-resolve
-    - IP-CIDR,149.154.160.0/20,AUTO-TG,no-resolve
-    - IP-CIDR,95.161.76.0/22,AUTO-TG,no-resolve
-    - RULE-SET,failed,AUTO-WWW
-    - RULE-SET,failed-ip,AUTO-WWW
+    - RULE-SET,cn-domain,DIRECT
+    - GEOSITE,telegram,AUTO
+    - GEOSITE,youtube,AUTO
+    - GEOSITE,google,AUTO
+    - IP-CIDR,91.108.0.0/16,AUTO,no-resolve
+    - IP-CIDR,149.154.160.0/20,AUTO,no-resolve
+    - IP-CIDR,95.161.76.0/22,AUTO,no-resolve
+    - RULE-SET,failed,AUTO
     - GEOSITE,cn,DIRECT
     - GEOSITE,private,DIRECT
     - GEOIP,CN,DIRECT
-    - MATCH,AUTO-WWW
+    - MATCH,AUTO
 secret: ae
 sniffer:
     enable: true

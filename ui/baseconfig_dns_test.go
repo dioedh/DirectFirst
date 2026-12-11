@@ -10,7 +10,7 @@ import (
 // 校验 baseConfig 生成的 DNS 段确实带上了"经代理解析"的策略。
 // 这不是补丁验证，而是防止配置生成与文件写入之间再被谁覆盖掉。
 func TestBaseConfigDNSPolicy(t *testing.T) {
-	cfg := baseConfig(nil, nil)
+	cfg := baseConfig(nil)
 	b, err := yaml.Marshal(cfg)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -18,9 +18,7 @@ func TestBaseConfigDNSPolicy(t *testing.T) {
 	s := string(b)
 	for _, want := range []string{
 		"telesco.pe",
-		"dns-query#AUTO-TG",
-		"dns-query#AUTO-GG",
-		"dns-query#AUTO-GH",
+		"dns-query#AUTO",
 		"geosite:telegram",
 	} {
 		if !strings.Contains(s, want) {

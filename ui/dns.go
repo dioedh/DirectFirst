@@ -4,124 +4,42 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
-	"sync"
 	"time"
 
 	"gopkg.in/yaml.v3"
 )
 
-// DNS 策略：优先用当前网络自己下发的 DNS（WiFi 是路由器、移动网是运营商），
-// 它们在本地网内，公网 DNS 全挂时仍然可用；公网 DNS 只作为兜底。
+// DNS 策略：解析链只有国内可信公共 DNS，固定不变。
+//
+// 旧做法是"优先用本网下发的 DNS（WiFi 是路由器、移动网是运营商），公网兜底"。
+// 实测这一步是有害的：mihomo 对 nameserver 列表并发查询、取最先返回的那份，
+// 而路由器插件与运营商递归常给出跨网甚至境外的 CDN 地址，响应又比公共 DNS 快，
+// 于是错误答案稳定抢先。抖音 api.amemv.com / www.iesdouyin.com 解析直接失败
+// （核心侧 500），用户感知就是"只有抖音没网"；www.douyin.com 则被解析到境外
+// 字节 CDN 的 103.216.136.164。本网 DNS 因此整条退出解析链，不留兜底——
+// 它给的是错答案，不是不可达，兜底反而把错误答案固化下来。
 //
 // 这里刻意不用 DoH 作为主力：DoH 要先解析 DoH 服务器自己的域名，
 // 这一步出问题就是全局 DNS 超时（全网断），比"可能被污染"严重得多。
 
-var (
-	dnsMu     sync.Mutex
-	dnsCache  []string
-	dnsCacheT time.Time
-)
-
-// defaultIface 返回当前默认路由的出口接口名（wlan0 / rmnet_dataN）。
-func defaultIface() string {
-	out, err := exec.Command("ip", "route", "show", "default").Output()
-	if err != nil {
-		return ""
-	}
-	for _, line := range strings.Split(string(out), "\n") {
-		f := strings.Fields(line)
-		for i := 0; i+1 < len(f); i++ {
-			if f[i] == "dev" {
-				return f[i+1]
-			}
-		}
-	}
-	return ""
+// cnDNS 是国内域名唯一使用的解析上游：阿里 + 腾讯 + 百度，分属三家不同运营商。
+//
+// 不用"当前网络下发的 DNS"（路由器/运营商）解析国内站，原因有两个：
+//  1. 路由器常带"DNS 优选/加速"插件，会把国内 CDN 解析到海外接入点；
+//  2. 运营商 114 这类递归对 CDN 调度不准，容易给出跨网甚至境外 IP。
+//
+// 症状很具体：域名解析到境外、TCP 能连上、然后长时间无响应，用户感知就是
+// "只有某个 App 没网"。三家都是国内 CDN 的权威解析方，就近结果最准。
+func cnDNS() []string {
+	return []string{"223.5.5.5", "119.29.29.29", "1.12.12.12", "180.76.76.76"}
 }
 
-var dnsAddrRe = regexp.MustCompile(`DnsAddresses: \[ ([^\]]*) \]`)
-
-// sysDNS 取当前默认网络下发的 IPv4 DNS。
-// Android 15 上 net.dns1 已废弃（读出来是空），只能从 dumpsys connectivity
-// 的 DnsAddresses 里取；取不到就返回空，调用方回退到公网 DNS，不影响可用性。
-func sysDNS() []string {
-	dnsMu.Lock()
-	defer dnsMu.Unlock()
-	if time.Since(dnsCacheT) < 30*time.Second {
-		return dnsCache
-	}
-	dnsCacheT = time.Now()
-	dnsCache = nil
-	iface := defaultIface()
-	if iface == "" {
-		return nil
-	}
-	out, err := exec.Command("dumpsys", "connectivity").Output()
-	if err != nil {
-		return nil
-	}
-	seen := map[string]bool{}
-	for _, line := range strings.Split(string(out), "\n") {
-		if !strings.Contains(line, "InterfaceName: "+iface) {
-			continue
-		}
-		m := dnsAddrRe.FindStringSubmatch(line)
-		if m == nil {
-			continue
-		}
-		for _, a := range strings.Split(m[1], ",") {
-			a = strings.TrimPrefix(strings.TrimSpace(a), "/")
-			// 只要 IPv4：ipv6 在配置里是关的，链路本地地址（含 %）不可用
-			if a == "" || strings.Contains(a, ":") || strings.Contains(a, "%") {
-				continue
-			}
-			if !validIPv4(a) || seen[a] {
-				continue
-			}
-			seen[a] = true
-			dnsCache = append(dnsCache, a)
-		}
-		break
-	}
-	return dnsCache
-}
-
-func validIPv4(s string) bool {
-	parts := strings.Split(s, ".")
-	if len(parts) != 4 {
-		return false
-	}
-	for _, p := range parts {
-		if p == "" || len(p) > 3 {
-			return false
-		}
-		n := 0
-		for _, c := range p {
-			if c < '0' || c > '9' {
-				return false
-			}
-			n = n*10 + int(c-'0')
-		}
-		if n > 255 {
-			return false
-		}
-	}
-	return true
-}
-
-// dnsUpstreams 返回当前应使用的 DNS：本网 DNS 在前，公网 DNS 兜底。
+// dnsUpstreams 就是 cnDNS()：解析链只有这一份，不再混入本网 DNS。
+// 独立成函数是为了语义清楚——nameserver / default-nameserver 取它，
+// nameserver-policy 的 geosite:cn / private 也取 cnDNS()，两边同源。
 func dnsUpstreams() []string {
-	out := make([]string, 0, 4)
-	seen := map[string]bool{}
-	for _, a := range append(sysDNS(), "223.5.5.5", "119.29.29.29") {
-		if a != "" && !seen[a] {
-			seen[a] = true
-			out = append(out, a)
-		}
-	}
-	return out
+	return append([]string{}, cnDNS()...)
 }
 
 // proxiedDNS 返回一条挂在该代理组上的 DoH 上游。
@@ -149,11 +67,18 @@ func applyRules() {
 	}
 }
 
-// syncDNS 在网络变化后把系统 DNS 同步进配置。
-// 只改 dns 段，不动 proxies，避免因为换了个网络就把订阅和池子重拉一遍。
-func syncDNS() {
+// syncStatic 把"由代码派生"的静态段写回配置：rules 与 dns 的策略段。
+//
+// 为什么要这么做：proxies/groups 来自订阅（变化慢，重建要拉订阅加预筛），
+// rules/DNS 来自代码（随版本变）。两者混在同一个 config.yaml 里，于是升级
+// 二进制后规则仍是旧的那份——本次抖音故障正是如此：dns 段被网络同步改写
+//
+// 处理原则：代码是静态段的唯一事实源。每次进来重算一遍，一致就不落盘、
+// 不重载（幂等，不打扰正在跑的连接）；不一致才写回并 reload。
+func syncStatic() {
 	up := dnsUpstreams()
 	writeDNSList(up)
+
 	b, err := os.ReadFile(pth("config.yaml"))
 	if err != nil {
 		return
@@ -162,45 +87,123 @@ func syncDNS() {
 	if yaml.Unmarshal(b, &cfg) != nil {
 		return
 	}
-	dns, ok := cfg["dns"].(map[string]interface{})
-	if !ok {
+	if !applyStatic(cfg, up) {
 		return
 	}
-	if sameStrings(toStrings(dns["nameserver"]), up) {
-		return
-	}
-	dns["nameserver"] = up
-	dns["default-nameserver"] = up
-	if pol, ok := dns["nameserver-policy"].(map[string]interface{}); ok {
-		if _, has := pol["geosite:cn"]; has {
-			pol["geosite:cn"] = up
-		}
-		if _, has := pol["geosite:private"]; has {
-			pol["geosite:private"] = up
-		}
-	}
-	nb, err := yaml.Marshal(cfg)
+
+	// 序列化必须与 buildConfig 同源：走 marshalCfg 的 quoteScalars。直接用
+	// yaml.Marshal 时，ss-2022 密码这类含 '+' '/' 的字符串会被写成裸标量，
+	// 内核读到变形串后整份配置被拒，guard 只能回退旧配置——这条路径每分钟
+	// 都可能触发（dnsLoop），是此前"导进去但节点不生效"的另一个入口。
+	nb, err := marshalCfg(cfg)
 	if err != nil {
 		return
 	}
-	// 先放行新 DNS，再让核心切过去
+	// 先放行新 DNS，再让核心切过去：顺序反了就是一轮自己查自己的死循环
 	applyRules()
 	if err := writeFileAtomic(pth("config.yaml"), nb, 0644); err != nil {
-		logf("dns: 写配置失败: %v", err)
+		logf("cfg: 写配置失败: %v", err)
 		return
 	}
-	logf("dns: 跟随当前网络切换到 %v", up)
+	logf("cfg: 静态段已同步（rules %d 条，DNS %v）", len(toStrings(cfg["rules"])), up)
 	reloadCore()
 }
 
-// dnsLoop 每分钟看一次当前网络的 DNS 是否变了（WiFi/移动网切换，
-// 或路由器下发的 DNS 换了），变了才同步进配置并重建白名单。
+// applyStatic 把静态段写进 cfg，返回是否发生了改动。
+// 纯函数：不碰文件、不重载核心，因此可以直接单测幂等性——
+// 每分钟调一次，稳定时必须返回 false，否则会不断重载打断连接。
+func applyStatic(cfg map[string]interface{}, up []string) bool {
+	dns, ok := cfg["dns"].(map[string]interface{})
+	if !ok {
+		return false
+	}
+	changed := false
+	if !sameStrings(toStrings(dns["nameserver"]), up) {
+		dns["nameserver"] = up
+		dns["default-nameserver"] = up
+		changed = true
+	}
+	// 国内/局域网域名固定走 cnDNS()，不跟随本网 DNS：
+	// 路由器优选与运营商递归会把国内 CDN 解析到海外接入点。
+	if pol, ok := dns["nameserver-policy"].(map[string]interface{}); ok {
+		for _, k := range []string{"geosite:cn", "geosite:private"} {
+			if _, has := pol[k]; has && !sameStrings(toStrings(pol[k]), cnDNS()) {
+				pol[k] = cnDNS()
+				changed = true
+			}
+		}
+	}
+	if !sameStrings(toStrings(dns["fake-ip-filter"]), fakeIPFilter()) {
+		dns["fake-ip-filter"] = fakeIPFilter()
+		changed = true
+	}
+	if !sameStrings(toStrings(cfg["rules"]), buildRules()) {
+		cfg["rules"] = buildRules()
+		changed = true
+	}
+	// rule-providers 同样是静态段：名单文件会被定时更新、也可能被清理，
+	// 这里保证 cn-domain 的 provider 与规则链里的 RULE-SET 同时存在。
+	// 只补规则不补 provider，内核会在解析阶段 fatal 拒绝启动（整机断网）——
+	if prov, ok := cfg["rule-providers"].(map[string]interface{}); ok {
+		if cur, has := prov["cn-domain"]; !has || !sameProvider(cur, cnListProvider()) {
+			prov["cn-domain"] = cnListProvider()
+			changed = true
+		}
+	} else {
+		cfg["rule-providers"] = map[string]interface{}{"cn-domain": cnListProvider()}
+		changed = true
+	}
+	return changed
+}
+
+// sameProvider 比较两个 provider 定义是否等价。只比会影响内核行为的字段，
+// 不整体 deep-equal：map 里的值可能是 float64（YAML 读回来的数字），
+// 直接比较类型会永远不相等，导致每分钟都误判为"有改动"并重载。
+func sameProvider(a, b interface{}) bool {
+	am, ok1 := a.(map[string]interface{})
+	bm, ok2 := b.(map[string]interface{})
+	if !ok1 || !ok2 {
+		return false
+	}
+	for _, k := range []string{"type", "behavior", "format", "path"} {
+		as, _ := am[k].(string)
+		bs, _ := bm[k].(string)
+		if as != bs {
+			return false
+		}
+	}
+	if af, ok := numOf(am["interval"]); ok {
+		bf, ok2 := numOf(bm["interval"])
+		if !ok2 || af != bf {
+			return false
+		}
+	} else if _, ok := numOf(bm["interval"]); ok {
+		return false
+	}
+	return true
+}
+
+// numOf 把 YAML 读回来的数字统一成 float64 再比，兼容 int / float64 两种来源。
+func numOf(v interface{}) (float64, bool) {
+	switch x := v.(type) {
+	case int:
+		return float64(x), true
+	case int64:
+		return float64(x), true
+	case float64:
+		return x, true
+	}
+	return 0, false
+}
+
+// dnsLoop 每分钟对齐一次静态段：网络 DNS、DNS 策略、假 IP 白名单、规则表。
+// 这些都可能变（切网、升级版本），一致时 syncStatic 直接返回，不产生任何抖动。
 func dnsLoop() {
-	syncDNS()
+	syncStatic()
 	t := time.NewTicker(60 * time.Second)
 	defer t.Stop()
 	for range t.C {
-		syncDNS()
+		syncStatic()
 	}
 }
 

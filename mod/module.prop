@@ -1,6 +1,6 @@
 id=autoegress
 name=DirectFirst
-version=v1.6.8
-versionCode=168
+version=v4.8.6
+versionCode=458
 author=Delete&
-description=直连优先：能直连的流量不走代理，走不通的自动选最快节点。五池按实测吞吐与线路多样性选路，需代理站点的解析也经代理，手动选择锁定，同线路熔断避让。
+description=DirectFirst 出口池：Google/YouTube/Telegram/GitHub 四站可达与吞吐排位，首选 5 备选 10，断线自动顶下一条；订阅粘贴即识别，每日更新按天替换，首页可手动测速与重拉。
