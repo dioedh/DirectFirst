@@ -89,9 +89,11 @@ func TestPoolsBeforeFallback(t *testing.T) {
 			t.Errorf("%s（%d）排在 failed（%d）之后，会被 dynamic 集合抢先", want, at, failAt)
 		}
 	}
-	// github 是最先的，必须是 0 号位置
-	if len(githubRules) > 0 && r[0] != githubRules[0] {
-		t.Errorf("GitHub 规则不在最前：r[0]=%q", r[0])
+	// 最前面两条是 QUIC 拦截（UDP 443/8443），之后第一条分流规则必须是 github。
+	// 这里既保住“国外站先于 failed”的原意，也不把预置的协议层拦截误判成插队。
+	const quicPrelude = 2
+	if len(githubRules) > 0 && len(r) > quicPrelude && r[quicPrelude] != githubRules[0] {
+		t.Errorf("GitHub 规则不在 QUIC 拦截之后的首位：r[%d]=%q", quicPrelude, r[quicPrelude])
 	}
 	// failed 必须排在兜底之前，否则判出的坏域名永远轮不到转代理
 	if failAt > matchAt {
@@ -176,4 +178,39 @@ func isPublicIPv4(s string) bool {
 		return false
 	}
 	return true
+}
+
+// 池内节点是 HTTP 出站、udp=false，QUIC 只能被拒绝后回落 TCP。
+// 这两条必须存在，且必须排在所有代理规则之前，否则 UDP/443 又会被直连黑洞吞掉。
+func TestBuildRulesRejectsQUICFirst(t *testing.T) {
+	r := buildRules()
+	wants := []string{
+		"AND,((NETWORK,udp),(DST-PORT,443)),REJECT",
+		"AND,((NETWORK,udp),(DST-PORT,8443)),REJECT",
+	}
+	proxyAt := -1
+	for i, v := range r {
+		if strings.Contains(v, ","+accGroup) {
+			proxyAt = i
+			break
+		}
+	}
+	if proxyAt < 0 {
+		t.Fatalf("规则链里没有代理组规则：%v", r)
+	}
+	for _, want := range wants {
+		at := -1
+		for i, v := range r {
+			if v == want {
+				at = i
+				break
+			}
+		}
+		if at < 0 {
+			t.Fatalf("缺少 QUIC 拦截规则 %q", want)
+		}
+		if at > proxyAt {
+			t.Fatalf("QUIC 拦截规则 %q 排在代理规则之后（%d > %d）", want, at, proxyAt)
+		}
+	}
 }

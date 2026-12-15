@@ -121,14 +121,6 @@ install_script() {
   esac
 }
 
-prop_process() {
-  sed -i -e "/^#/d" -e "/^ *$/d" $1
-  [ -f $MODPATH/system.prop ] || mktouch $MODPATH/system.prop
-  while read LINE; do
-    echo "$LINE" >> $MODPATH/system.prop
-  done < $1
-}
-
 mount_mirrors() {
   $KSU && mount -o rw,remount $MAGISKTMP
   mkdir -p $ORIGDIR/system

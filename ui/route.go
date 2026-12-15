@@ -21,15 +21,16 @@ func disabledNow() bool {
 	return err == nil
 }
 
-// routeGuard 轻量守卫：每 30 秒重排一次池表。
-// 只按排序收敛，不做判死、不主动踢线。
+// routeGuard 轻量守卫：每 30 秒按最新证据重排一次。
+// 只按排序收敛，不做判死、不主动踢线；要不要换首位由追快模式决定
+// （见 settlePools）：关着时只保当前线，明显更强才切。
 func routeGuard() {
 	for {
 		time.Sleep(30 * time.Second)
 		if disabledNow() {
 			continue
 		}
-		reloadPoolsAfterVerify()
+		reloadPoolsAuto()
 	}
 }
 

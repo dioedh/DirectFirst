@@ -28,6 +28,14 @@ copy_atomic $MODDIR/geosite.dat $DATA/geosite.dat 644
 copy_atomic $MODDIR/guard.sh $DATA/guard.sh 755
 copy_atomic $MODDIR/outer.sh $DATA/outer.sh 755
 
+# 热激活/重刷语义：上面的原子替换只换了磁盘文件，旧 aeui / mihomo 仍映射着
+# 已被删除的旧 inode。只拉起 guard 的话，它们的 pgrep 检查会认为进程“还活着”，
+# 页面和内核就继续跑升级前的旧版本（表现为面板还能开、但行为和日志都不对）。
+# 这里在启动看护前结束旧进程，由随后的 guard 用新文件重新拉起；
+# 开机阶段本来就没有这两个进程，pkill 不命中，等同于空操作。
+pkill -x aeui 2>/dev/null
+pkill -x mihomo 2>/dev/null
+
 # guard 与 outer 互为兜底：任意一方被杀，另一方负责拉起
 setsid sh $DATA/guard.sh run >/dev/null 2>&1 &
 setsid sh $DATA/outer.sh run >/dev/null 2>&1 &

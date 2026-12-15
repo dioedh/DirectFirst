@@ -63,7 +63,6 @@ var coreTier atomic.Int32
 // 于是连 baidu 都拿到假 IP——实测 tier2 下全站 000。redir-host 直接返回真实地址，
 // 不需要任何过滤表，这才配叫"只保证有网"。
 const minimalConfigTpl = `mixed-port: 7890
-redir-port: 7892
 allow-lan: false
 mode: rule
 log-level: error

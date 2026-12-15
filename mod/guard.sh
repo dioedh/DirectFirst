@@ -37,125 +37,172 @@ echo -1000 > /proc/self/oom_score_adj 2>/dev/null
 
 PIDF=$DATA/run/guard.pid
 
-# off_sites 输出当前被关闭的站点键（gg/tg/gh），每行一个。
-# 关闭语义是"本模块不接管该站"，由 apply_rules 在兜底重定向前放行出去。
-off_sites() {
-  [ -f "$DATA/settings.json" ] || return 0
-  for k in gg tg gh; do
-    grep -o "\"$k\":[^,}]*" "$DATA/settings.json" 2>/dev/null | grep -q 'false' && echo "$k"
+
+# purge_legacy：删掉旧版留在共享链和 OUTPUT 上的条目。
+# 只按特征删：7892 重定向、53->1053 劫持、QUIC 拒绝链、旧站点放行条目，带这些特征的都不是本版写的。
+# 必须删净，否则升级后流量继续被送进已经不再监听的 7892/1053，表现为整机断网，
+# 或者被旧站点 RETURN 直接放行、白名单里的包绕开内核。
+purge_legacy() {
+  _i=0
+  while iptables -t nat -S AE_OUT 2>/dev/null | grep -qF -- '-j REDIRECT --to-ports 7892'; do
+    _l=$(iptables -t nat -S AE_OUT 2>/dev/null | grep -F -- '-j REDIRECT --to-ports 7892' | head -1)
+    iptables -t nat -D AE_OUT ${_l#-A AE_OUT } 2>/dev/null || break
+    _i=$((_i + 1)); [ "$_i" -ge 20 ] && break
   done
-}
-
-# site_cidrs 输出某站的目标 IP 段清单，空格分隔。
-# 只列各站稳定、覆盖主干的段：放行是"减少接管"，漏掉的段仍按原逻辑走本模块。
-site_cidrs() {
-  case "$1" in
-    gh) echo "140.82.112.0/20 143.55.64.0/20 192.30.252.0/22 185.199.108.0/22" ;;
-    tg) echo "91.108.0.0/16 149.154.160.0/20 95.161.76.0/22" ;;
-    gg) echo "142.250.0.0/15 172.217.0.0/16 216.58.192.0/19 74.125.0.0/16 108.177.0.0/17 209.85.128.0/17 216.239.32.0/19 64.233.160.0/19 66.102.0.0/20 72.14.192.0/18" ;;
-  esac
-}
-
-apply_rules() {
-  iptables -t nat -D OUTPUT -j AE_OUT 2>/dev/null
-  iptables -t nat -F AE_OUT 2>/dev/null
-  iptables -t nat -X AE_OUT 2>/dev/null
-  iptables -t nat -N AE_OUT || return 1
-  iptables -t nat -A AE_OUT -o lo -j RETURN
-  # netd 以 uid0 运行，若整体放行 root，系统 DNS 会直连并被污染（移动网络下尤甚），
-  # 表现为 App 拿到错误 IP 打不开。这里把 uid0 的 53 也劫持进 mihomo 解析。
-  # 白名单（mihomo 自己的 DNS）不在这里加：dns_tcp_fix 会把无 uid 限定的
-  # tcp 53 -> 1053 插到链首，写在下面的白名单会被它短路。统一由 dns_whitelist
-  # 在 dns_tcp_fix 之后再插到链首。
-  iptables -t nat -A AE_OUT -m owner --uid-owner 0 -p udp --dport 53 -j REDIRECT --to-ports 1053
-  iptables -t nat -A AE_OUT -m owner --uid-owner 0 -p tcp --dport 53 -j REDIRECT --to-ports 1053
-  iptables -t nat -A AE_OUT -m owner --uid-owner 0 -p udp --dport 53 -j REDIRECT --to-ports 1053
-  iptables -t nat -A AE_OUT -m owner --uid-owner 0 -p tcp --dport 53 -j REDIRECT --to-ports 1053
-  iptables -t nat -A AE_OUT -m owner --uid-owner 0 -j RETURN
-  iptables -t nat -A AE_OUT -p tcp -m multiport --dports 7890,7892,9090 -j RETURN
-  iptables -t nat -A AE_OUT -p udp --dport 53 -j REDIRECT --to-ports 1053
-  iptables -t nat -A AE_OUT -p tcp --dport 53 -j REDIRECT --to-ports 1053
-  iptables -t nat -A AE_OUT -d 0.0.0.0/8 -j RETURN
-  iptables -t nat -A AE_OUT -d 10.0.0.0/8 -j RETURN
-  iptables -t nat -A AE_OUT -d 127.0.0.0/8 -j RETURN
-  iptables -t nat -A AE_OUT -d 169.254.0.0/16 -j RETURN
-  iptables -t nat -A AE_OUT -d 172.16.0.0/12 -j RETURN
-  iptables -t nat -A AE_OUT -d 192.168.0.0/16 -j RETURN
-  iptables -t nat -A AE_OUT -d 100.64.0.0/10 -j RETURN
-  # 关站放行：某站开关关闭 = 本模块不接管该站，而不是替它改直连。
-  # 这些站的流量在兜底重定向之前 RETURN 出去，落回 OUTPUT 链上排在本链之后的
-  # 规则（专用加速模块的 ghsni/1081 等），由它们接管；没有外部模块时才是真直连。
-  for s in $(off_sites); do
-    for c in $(site_cidrs "$s"); do
-      iptables -t nat -A AE_OUT -p tcp -d "$c" -j RETURN
-    done
+  _i=0
+  while iptables -t nat -S AE_OUT 2>/dev/null | grep -q -- '--dport 53 -j REDIRECT --to-ports 1053'; do
+    _l=$(iptables -t nat -S AE_OUT 2>/dev/null | grep -m1 -- '--dport 53 -j REDIRECT --to-ports 1053')
+    iptables -t nat -D AE_OUT ${_l#-A AE_OUT } 2>/dev/null || break
+    _i=$((_i + 1)); [ "$_i" -ge 20 ] && break
   done
-  iptables -t nat -A AE_OUT -p tcp -j REDIRECT --to-ports 7892
-  iptables -t nat -I OUTPUT 1 -j AE_OUT
-  clean_bad
-  dns_tcp_fix
-  dns_whitelist
-
-
   iptables -D OUTPUT -j AE_QUIC 2>/dev/null
   iptables -F AE_QUIC 2>/dev/null
   iptables -X AE_QUIC 2>/dev/null
-  iptables -N AE_QUIC
-  iptables -A AE_QUIC -m owner --uid-owner 0 -j RETURN
-  iptables -A AE_QUIC -p udp --dport 443 -j REJECT
-  iptables -A OUTPUT -j AE_QUIC
-
   ip6tables -D OUTPUT -j AE_QUIC6 2>/dev/null
   ip6tables -F AE_QUIC6 2>/dev/null
   ip6tables -X AE_QUIC6 2>/dev/null
-  if ip6tables -N AE_QUIC6 2>/dev/null; then
-    ip6tables -A AE_QUIC6 -m owner --uid-owner 0 -j RETURN 2>/dev/null
-    ip6tables -A AE_QUIC6 -p udp --dport 443 -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null
-    ip6tables -A OUTPUT -j AE_QUIC6 2>/dev/null
-    log "rules: ipv6 quic reject applied"
-  fi
+  purge_out_legacy
+}
 
-  # IPv6 出站硬阻断：本机内核无 ip6tables nat，IPv6 会完全绕过代理直连被墙，
-  # App 优先 IPv6 时表现为长时间转圈打不开。这里对公网 IPv6 直接 RST/不可达，
-  # 让 App 立即回落 IPv4 走代理；放行回环、IMS 口、链路本地与 ICMPv6 保证 ND/VoLTE 正常。
+# purge_out_legacy：清掉旧版写进 AE_OUT 的放行条目（本版一个都不写，留着就是脏数据）。
+# 旧版会写：lo 放行、uid0 全放行、内网网段放行、站点 CIDR 放行、末条「全 tcp 直连」、
+# 以及把 7890/7892/9090 端口放行。这些在本版已全部删除，但升级时不会自己消失。
+# 判定必须精确：dns-filter 的 53 条目（带 --dport 53 或 to-ports 15533）一律不动，
+# 外部模块的 1081 条目也一律不动——共享链是别人的地盘，只收回自己写的。
+purge_out_legacy() {
+  for _pat in \
+    '-A AE_OUT -o lo -j RETURN' \
+    '-A AE_OUT -m owner --uid-owner 0 -j RETURN' \
+    '-A AE_OUT -p tcp -j RETURN' \
+    '-A AE_OUT -p tcp -m multiport --dports 7890,7892,9090 -j RETURN'
+  do
+    _i=0
+    while iptables -t nat -S AE_OUT 2>/dev/null | grep -qxF -- "$_pat"; do
+      iptables -t nat -D AE_OUT ${_pat#-A AE_OUT } 2>/dev/null || break
+      _i=$((_i + 1)); [ "$_i" -ge 20 ] && break
+    done
+  done
+  # 网段/CIDR 放行：只认「-d 网段（可带 -p tcp）-j RETURN」这一种完整形态，
+  # 带 --dport 53 或 owner 的 DNS 条目不会被这条正则匹配到。
+  _i=0
+  while :; do
+    _l=$(iptables -t nat -S AE_OUT 2>/dev/null | grep -E -- '-A AE_OUT -d [0-9]+(\.[0-9]+)+/[0-9]+( -p tcp)? -j RETURN' | head -1)
+    [ -z "$_l" ] && break
+    iptables -t nat -D AE_OUT ${_l#-A AE_OUT } 2>/dev/null || break
+    _i=$((_i + 1)); [ "$_i" -ge 40 ] && break
+  done
+}
+
+# 规则层只剩一件事：把 AE_OUT 链和 OUTPUT 挂载保持存在，本模块不再往里写任何条目。
+#
+# 分应用接管改由 mihomo 的 tun.include-package 在内核路由层按包名完成，不再需要
+# per-UID 的 REDIRECT；DNS 唯一归 dns-filter（它把 53 规则插进这条共享链）。
+# 旧实现每 20 秒整链 -F 重建、写全量 7892 重定向和 53->1053 劫持：一边和 dns-filter
+# 抢 53，一边把别家插进来的规则冲掉，这正是"时好时坏、有时完全上不去"的根因。
+
+# mihomo 的 tun 路由表固定是 2022（main.go 的 tunSection 没有写 route-table）。
+TUN_TABLE=2022
+
+# tun_uid_rules_clear：只收回本模块写的 uid 规则。
+# mihomo 的 auto-route 只会写 `goto 9010` 的排除规则，从不会写 `uidrange … lookup 2022`，
+# 所以带 uidrange + lookup 本表的条目一定是这里补的，可以整类删除。
+tun_uid_rules_clear() {
+  ip rule show 2>/dev/null | grep -F "lookup $TUN_TABLE" | grep -F 'uidrange' |
+  while read -r _line; do
+    _pref=${_line%%:*}
+    _range=$(echo "$_line" | sed -n 's/.*uidrange \([0-9]*-[0-9]*\).*/\1/p')
+    [ -n "$_range" ] || continue
+    ip rule del pref "$_pref" uidrange "$_range" lookup "$TUN_TABLE" 2>/dev/null
+  done
+}
+
+# tun_uid_rules：把 include-package 里的应用真正送进 TUN。
+#
+# 实测缺陷：mihomo 在 Android 上只写了排除式规则——
+#   9000: from all uidrange 0-10327 goto 9010（其余非白名单区间同理）
+#   9002: not from all iif lo lookup 2022
+# 白名单 uid 的空隙（如 firefox=10387、chrome=10439）没有任何 `lookup 2022`，
+# 于是网卡、路由表都建好了，却没有任何应用流量进内核：测速全绿、App 全 000。
+# 这里按 config.yaml 的 include-package 解析 uid 补齐；只写路由，不写端口，
+# 53 仍然整条留给 dns-filter，本函数一个 53 字面都不出现。
+tun_uid_rules() {
+  ip route show table "$TUN_TABLE" 2>/dev/null | grep -qF 'dev Meta' || return 0
+  _want=$(awk '
+    /^[[:space:]]*"include-package"[[:space:]]*:/ {f=1; next}
+    f && /^[[:space:]]*-/ {sub(/^[[:space:]]*-[[:space:]]*/, ""); gsub(/"/, ""); gsub(/[[:space:]]+$/, ""); print; next}
+    f && /^[[:space:]]*"/ {f=0}
+  ' "$DATA/config.yaml" 2>/dev/null | head -20)
+  # 兼容行内写法 "include-package": ["a", "b"]
+  [ -n "$_want" ] || _want=$(sed -n 's/.*"include-package"[[:space:]]*:[[:space:]]*\[\(.*\)\].*/\1/p' "$DATA/config.yaml" 2>/dev/null |
+    tr ',' '\n' | tr -d ' "' | head -20)
+  [ -n "$_want" ] || return 0
+  tun_uid_rules_clear
+  _added=0
+  for _pkg in $_want; do
+    case "$_pkg" in *[!A-Za-z0-9._]*) continue ;; esac
+    _uid=$(pm list packages -U --user 0 2>/dev/null | grep -F "package:$_pkg uid:" |
+      head -1 | sed 's/.*uid://')
+    [ -n "$_uid" ] || continue
+    ip rule add pref 9002 uidrange "$_uid-$_uid" lookup "$TUN_TABLE" 2>/dev/null && _added=$((_added + 1))
+  done
+  [ "$_added" -gt 0 ] && log "rules: tun uid rules $_added"
+  return 0
+}
+
+# ipv6_blackholed：只认 mihomo 插在 pref 9000 的 IPv6 unreachable。
+# Android 自己的兜底 unreachable 在 32000，不能一起删。
+ipv6_blackholed() {
+  ip -6 rule show 2>/dev/null | grep -q '^9000:.*unreachable'
+}
+
+# ipv6_restore：把系统 IPv6 从 mihomo/旧版 guard 的黑洞里放出来。
+# 本模块 TUN 只接管 IPv4：mihomo 在 ipv6:false 时会插 pref 9000 unreachable，
+# 旧版 guard 还会建 AE6_OUT 对全部 IPv6 发 RST。两者都必须清掉，否则手机
+# 有 IPv6 地址也出不了网。只删 pref 9000 的 unreachable，保留 Android 自己的
+# 32000 unreachable 与各 per-network 表。
+ipv6_restore() {
+  _ipv6_i=0
+  while ipv6_blackholed && [ "$_ipv6_i" -lt 4 ]; do
+    ip -6 rule del pref 9000 2>/dev/null || break
+    _ipv6_i=$((_ipv6_i+1))
+  done
   ip6tables -D OUTPUT -j AE6_OUT 2>/dev/null
   ip6tables -F AE6_OUT 2>/dev/null
   ip6tables -X AE6_OUT 2>/dev/null
-  if ip6tables -N AE6_OUT 2>/dev/null; then
-    ip6tables -A AE6_OUT -o lo -j RETURN 2>/dev/null
-    ip6tables -A AE6_OUT -o rmnet_data1 -j RETURN 2>/dev/null
-    ip6tables -A AE6_OUT -d fe80::/10 -j RETURN 2>/dev/null
-    ip6tables -A AE6_OUT -p icmpv6 -j RETURN 2>/dev/null
-    ip6tables -A AE6_OUT -p udp --dport 546 -j RETURN 2>/dev/null
-    ip6tables -A AE6_OUT -p udp --dport 53 -j REJECT --reject-with icmp6-port-unreachable 2>/dev/null
-    ip6tables -A AE6_OUT -p tcp -j REJECT --reject-with tcp-reset 2>/dev/null
-    ip6tables -A AE6_OUT -p udp --dport 443 -j REJECT --reject-with icmp6-port-unreachable 2>/dev/null
-    ip6tables -A AE6_OUT -j RETURN 2>/dev/null
-    ip6tables -I OUTPUT 1 -j AE6_OUT 2>/dev/null
-    log "rules: ipv6 egress blocked (force v4)"
-  fi
+}
+
+apply_rules() {
+  iptables -t nat -N AE_OUT 2>/dev/null
+  iptables -t nat -S OUTPUT 2>/dev/null | grep -q -- '-j AE_OUT' || iptables -t nat -I OUTPUT 1 -j AE_OUT
+
+  purge_legacy
+  ipv6_restore
   # ColorOS 的 Doze 很激进：息屏 1 分钟进 light idle、15 分钟进 deep idle，最长 6 小时。
   # 网卡省电开着时深睡会降频甚至断链，凌晨全量就没网可测。实测关掉后 150 秒
   # deep idle 仍 carrier=1、可 ping 外网，所以每次重建规则时顺手关掉，重启也自动恢复。
   iw dev wlan0 set power_save off 2>/dev/null
+  # 网卡/路由表都就绪后补齐白名单 uid 的路由，缺一条都等于没有接管流量。
+  tun_uid_rules
 }
 
-# 关闭模块时必须把本模块建的链全部清掉，否则 mihomo 已停、流量还被 REDIRECT 进
-# 7892 死端口，表现为国内站也 000（0.00x 秒立即失败）。IPv6 尤其致命：
-# AE6_OUT 里那条 `-p tcp -j REJECT` 会把所有 IPv6 TCP 秒拒，所以 v4/v6 必须一起清。
+# 关闭模块时只收回本模块自己写的东西。
+# AE_OUT 是共享链：dns-filter 的 `53 → 15533`、外部模块的 `1081` 条目都住在这里，
+# 整链 `-F / -X` 会把它们一起清掉，对方下一轮重放，又变成互相删规则的抖动
+# （上一版每 20 秒 `rules lost, reapply` 就是这么来的）。挂载点同样不动，
+# 否则关掉本模块会顺带废掉别人的 DNS 接管。
+# 旧版 IPv6 阻断链 AE6_OUT 必须拆掉：它会把所有 IPv6 TCP 秒拒。
+# 现在 IPv6 归还系统，clear_rules 也调用 ipv6_restore 清 mihomo 的 9000 黑洞规则。
 clear_rules() {
-  iptables -t nat -D OUTPUT -j AE_OUT 2>/dev/null
-  iptables -t nat -F AE_OUT 2>/dev/null
-  iptables -t nat -X AE_OUT 2>/dev/null
+  # 关掉模块必须同时撤掉 uid 路由，否则白名单应用继续被送进已停的内核，表现为整机断网。
+  tun_uid_rules_clear
+  purge_out_legacy
   iptables -D OUTPUT -j AE_QUIC 2>/dev/null
   iptables -F AE_QUIC 2>/dev/null
   iptables -X AE_QUIC 2>/dev/null
   ip6tables -D OUTPUT -j AE_QUIC6 2>/dev/null
   ip6tables -F AE_QUIC6 2>/dev/null
   ip6tables -X AE_QUIC6 2>/dev/null
-  ip6tables -D OUTPUT -j AE6_OUT 2>/dev/null
-  ip6tables -F AE6_OUT 2>/dev/null
-  ip6tables -X AE6_OUT 2>/dev/null
+  ipv6_restore
 }
 
 rotate_logs() {
@@ -170,22 +217,19 @@ rotate_logs() {
   done
 }
 
-# 核心存活必须以端口为准：进程在但 7892 没监听 = bind 失败的空壳进程
-core_port_ok() { netstat -lnpt 2>/dev/null | grep -q '127.0.0.1:7892'; }
-
-# 更严格的一档判活：内核自己的控制接口应答 /version 才算活。
+# 核心存活必须看内核自己的控制接口应答 /version，而不是只看端口。
 #
-# 只看端口是不可靠的：mihomo 用坏配置启动会立刻 fatal 退出，但 7892 的
+# 只看端口是不可靠的：mihomo 用坏配置启动会立刻 fatal 退出，但 9090 的
 # 连接记录还会在 netstat 里残留几个 TIME_WAIT 周期（实测 tier0 就是这样被
 # 误判为成功、直接跳过了 tier1，结果内核其实已经没了）。控制接口是进程自己
 # 起的 HTTP 服务，进程一死立刻不可答，没有残留可言。
 core_alive() {
-  curl -s -m 2 -H "Authorization: Bearer ae" http://127.0.0.1:9090/version 2>/dev/null | grep -q '"version"'
+    curl -s -m 2 -H "Authorization: Bearer ae" http://127.0.0.1:9090/version 2>/dev/null | grep -q '"version"'
 }
 
 # 主内核 pid 列表：排除带宽探测实例。
 # 探测用的是同一份 mihomo 二进制、但独立 -d 目录（bwprobe）起的临时进程，
-# 它不监听 7892/9090，也不属于"重复主内核"。主循环里的 dedup_core 每 2 秒跑一次，
+# 它不监听 9090 控制口，也不属于"重复主内核"。主循环里的 dedup_core 每 2 秒跑一次，
 # 按进程名一刀切会把探测进程秒杀，吞吐采样（选路权重的主来源）就断在这里。
 core_pids() {
   for p in $(pgrep -x mihomo 2>/dev/null); do
@@ -288,7 +332,7 @@ start_core() {
     sleep 1
   done
 
-  # 三级全败。内核二进制或运行环境出了问题，先放行直连，别让流量闷死在 7892。
+  # 三级全败。内核二进制或运行环境出了问题，先放行直连，别让流量闷死在没人监听的重定向端口。
   date '+%s' > "$FAILOPEN" 2>/dev/null
   rm -rf "$LK" 2>/dev/null
   log "core: 三级全部失败，已放行直连"
@@ -305,14 +349,6 @@ start_ui() {
   nohup $DATA/aeui >/dev/null 2>&1 &
   log "ui started pid=$(pgrep -x aeui)"
 }
-
-# ---- 壳 App 入口：只由用户动作触发 ----
-# App 只在两处被拉起：
-#   1) 开机一次，service.sh 的 launch_app；
-#   2) 面具/KSU「操作」按钮，action.sh 的 monkey。
-# 这里刻意不做"进程不在就补前台"的看护。那种看护会在 App 被系统回收后、
-# 只要当前停在桌面就 20 秒内重新弹出来，把人从正在做的事上打断——用户
-# 只在要界面时点按钮，比"随时都在"重要。
 
 # ---- aeui 空窗兜底 ----
 # aeui 被杀后没人做切换，guard 临时接管：读 aeui 每 30 秒刷新的兜底清单
@@ -361,102 +397,41 @@ ae_guard() {
 dedup_core() {
   n=$(core_pids | wc -l)
   [ "$n" -le 1 ] && return 0
-  keep=$(netstat -tlnp 2>/dev/null | grep ':7892 ' | grep LISTEN | grep -o '[0-9][0-9]*/mihomo' | cut -d/ -f1 | head -1)
+  keep=$(netstat -tlnp 2>/dev/null | grep ':9090 ' | grep LISTEN | grep -o '[0-9][0-9]*/mihomo' | cut -d/ -f1 | head -1)
   [ -z "$keep" ] && return 0
   for p in $(core_pids); do
     [ "$p" != "$keep" ] && kill -9 $p 2>/dev/null
   done
 }
 
-clean_bad() {
-  while iptables -t nat -S AE_OUT 2>/dev/null | grep -qE '^-A AE_OUT -j RETURN$'; do
-    iptables -t nat -D AE_OUT -j RETURN 2>/dev/null || break
-    log "clean_bad: removed unconditional RETURN"
-  done
-  # 外部模块（DNS 净化器一类）会往链首插无 uid 限定的 tcp 53 RETURN，短路我们的劫持。
-  # 只删这种"无条件"写法，带 -d / --uid-owner 的是我们自己要保留的精确规则。
-  while iptables -t nat -S AE_OUT 2>/dev/null | grep -qE '^-A AE_OUT -p tcp -m tcp --dport 53 -j RETURN$'; do
-    iptables -t nat -D AE_OUT -p tcp -m tcp --dport 53 -j RETURN 2>/dev/null || break
-    log "clean_bad: removed foreign tcp dns RETURN"
-  done
+# own_legacy_present：共享链里是否还留着我版特征条目。
+# 只认旧版写过的完整组合（7892 重定向 / 53→1053 劫持），不按裸端口号匹配：
+# AE_OUT 是共享链，别的模块（dns-filter 的 15533、ciadpi 的 1081）也住在这里。
+# 若拿 `to-ports (7892|1053)` 这种裸端口去判，任何人写一条 1053 都会被我当成
+# "自己还在接管"，于是每 2 秒白清一次，把别人的条目一起卷进抖动。
+own_legacy_present() {
+  iptables -t nat -S AE_OUT 2>/dev/null | grep -qF -- '-j REDIRECT --to-ports 7892' && return 0
+  iptables -t nat -S AE_OUT 2>/dev/null | grep -qF -- '--dport 53 -j REDIRECT --to-ports 1053' && return 0
+  return 1
 }
 
-dns_tcp_fix() {
-  # 只有 dns-filter 真的接管了 TCP DNS（tcp 53 -> 5353）才让权。
-  # 注意不能用「链里出现 --to-ports 5353」判断：我们自己链尾就有一条 udp 53 -> 5353 兜底，
-  # 那样会让本函数从开机起就一直提前 return，外部插进来的 tcp 53 RETURN 永远清不掉。
-  if iptables -t nat -S AE_OUT 2>/dev/null | grep -qE '^-A AE_OUT -p tcp .*--dport 53 -j REDIRECT --to-ports 5353'; then
-    return 0
-  fi
-  # 清掉外部模块插进来的无条件 tcp 53 RETURN；带 -d / --uid-owner 的是我们自己的精确规则，不匹配
-  while iptables -t nat -S AE_OUT 2>/dev/null | grep -qE '^-A AE_OUT -p tcp .*dport 53 -j RETURN$'; do
-    iptables -t nat -D AE_OUT -p tcp -m tcp --dport 53 -j RETURN 2>/dev/null || break
-    log "dns_tcp_fix: removed tcp dns RETURN"
-  done
-  # 已存在就不再动它的位置：顺序由 dns_whitelist 保证（白名单永远在它之前）。
-  # 旧实现要求「tcp 53 必须在第 1 条」，每轮都把它重插到链首，反而把白名单挤下去，
-  # rules_ok 判定规则丢失 → 每 20 秒重建一次链，规则抖动且日志刷屏。
-  if iptables -t nat -S AE_OUT 2>/dev/null | grep -qE '^-A AE_OUT -p tcp .*--dport 53 -j REDIRECT --to-ports 1053$'; then
-    return 0
-  fi
-  iptables -t nat -I AE_OUT 1 -p tcp --dport 53 -j REDIRECT --to-ports 1053 2>/dev/null
-  log "dns_tcp_fix: tcp dns pinned to 1053"
-}
-
-# dns_whitelist：把 mihomo 自己的 DNS 放行规则插到链首。
-# 必须在 dns_tcp_fix 之后调用：后者往第 1 位插无 uid 限定的 tcp 53 -> 1053，
-# 白名单写在其后就会被短路，mihomo 解析自锁成死循环。
-# 列表来源 run/dns.list（aeui 按当前网络写入：本网 DNS + 公网兜底）；
-# 文件不存在时退回两条公网，保证首次开机也能用。
-dns_whitelist() {
-  if [ -s "$DATA/run/dns.list" ]; then
-    WL=$(tr '\n' ' ' < "$DATA/run/dns.list")
-  else
-    WL="223.5.5.5 119.29.29.29"
-  fi
-  for dip in $WL; do
-    iptables -t nat -I AE_OUT 1 -m owner --uid-owner 0 -p tcp --dport 53 -d "$dip" -j RETURN
-    iptables -t nat -I AE_OUT 1 -m owner --uid-owner 0 -p udp --dport 53 -d "$dip" -j RETURN
-  done
-}
-
-rules_ok() {  iptables -t nat -S OUTPUT 2>/dev/null | grep -q -- '-j AE_OUT' || return 1
-  iptables -t nat -S AE_OUT 2>/dev/null | grep -q 'to-ports 7892' || return 1
-  iptables -t nat -S AE_OUT 2>/dev/null | grep -qE '^-A AE_OUT -j RETURN$' && return 1
-  # 下面三条是后补的关键项：缺任何一条都属于"静默降级"，不报错但功能已坏
-  iptables -t nat -S AE_OUT 2>/dev/null | grep -q 'to-ports 1053' || return 1   # DNS 劫持（缺了移动网络必被污染）
-  # 白名单必须仍在链首：它一旦被挤到 REDIRECT 之后，mihomo 解析就自锁，整机 000
-  iptables -t nat -S AE_OUT 2>/dev/null | grep -E '^-A AE_OUT' | head -1 | grep -q -- '--uid-owner 0' || return 1
-  iptables -S OUTPUT 2>/dev/null | grep -q -- '-j AE_QUIC' || return 1          # QUIC 阻断
-  # 关闭的站必须在兜底重定向前有放行段：缺了等于"关了站还把流量抢进代理"，功能已坏
-  for _s in $(off_sites); do
-    _c=$(site_cidrs "$_s" | awk '{print $1}')
-    [ -n "$_c" ] || continue
-    iptables -t nat -S AE_OUT 2>/dev/null | grep -q -- "-p tcp -d $_c -j RETURN" || return 1
-  done
-  ip6tables -S OUTPUT 2>/dev/null | grep -q -- '-j AE6_OUT' || return 1         # IPv6 出站阻断（缺了 v6 全绕过代理）
+rules_ok() {
+  iptables -t nat -S OUTPUT 2>/dev/null | grep -q -- '-j AE_OUT' || return 1
+  # 共享链里不允许再出现本模块的旧条目：出现即说明 purge_legacy 没跑干净，
+  # 流量会被送进已不再监听的 7892/1053。
+  own_legacy_present && return 1
+  iptables -S OUTPUT 2>/dev/null | grep -q -- '-j AE_QUIC' && return 1
+  # 系统 IPv6 不允许被黑洞：mihomo 的 pref 9000 unreachable 与旧版 AE6_OUT
+  # 出现任意一个都说明 IPv6 又被掐了，交给 apply_rules 里的 ipv6_restore 清。
+  ipv6_blackholed && return 1
+  ip6tables -S OUTPUT 2>/dev/null | grep -q -- '-j AE6_OUT' && return 1
   return 0
-}
-
-dns_prio() {
-  iptables -t nat -S AE_OUT 2>/dev/null | grep -q 'to-ports 5353' || return 0
-  last=$(iptables -t nat -S AE_OUT 2>/dev/null | grep -E '^-A AE_OUT' | tail -1)
-  case "$last" in
-    *"--dport 53 -j REDIRECT --to-ports 5353"*) return 0 ;;
-  esac
-  while iptables -t nat -S AE_OUT 2>/dev/null | grep -qE '^-A AE_OUT -p udp .*dport 53 -j REDIRECT --to-ports 5353$'; do
-    iptables -t nat -D AE_OUT -p udp -m udp --dport 53 -j REDIRECT --to-ports 5353 2>/dev/null || break
-  done
-  iptables -t nat -A AE_OUT -p udp --dport 53 -j REDIRECT --to-ports 5353 2>/dev/null
-  # 不写日志：规则重建后这一条必然被重新排到链尾，是稳定周期行为。
-  # 以前每 21 秒记一条，一天涨约 4000 行，把真正的异常淹没在噪声里。
 }
 
 # 一次性子命令：供 UI 总开关直接调用，避免在 Go 里维护一份规则副本
 case "$1" in
   apply)
     apply_rules
-    dns_prio
     log "manual apply (module on)"
     exit 0
     ;;
@@ -504,11 +479,20 @@ while [ $i -lt 90 ]; do
   i=$((i+1))
 done
 
-start_core
-apply_rules
-dns_prio
-start_ui
-log "guard up"
+if [ -f $DATA/run/disabled ]; then
+  # 停用态启动：不能先起内核再进主循环。否则会出现内核/TUN/7890 都活着、
+  # 应用 UID 路由却被停用分支清掉的半开状态，表现为"有节点、代理口能通，App 全直连"。
+  for p in $(core_pids); do kill -9 "$p" 2>/dev/null; done
+  rm -rf "$DATA/run/core.lock"
+  clear_rules
+  start_ui
+  log "disabled at boot: core/rules stopped"
+else
+  start_core
+  apply_rules
+  start_ui
+  log "guard up"
+fi
 
 # guard 与 outer 互为兜底：outer 负责拉起 guard，guard 也顺手看护 outer，
 # 否则一个被系统杀掉后另一个也死，就再没人重建规则（实测整机"断网"就是这个）。
@@ -553,12 +537,14 @@ while true; do
 
   if [ -f $DATA/run/disabled ]; then
     # 关闭态：规则必须清干净，让流量回到直连。只 sleep 会把用户永久锁在死端口上。
-    # 四条链都要看：漏掉 QUIC/QUIC6 时，mihomo 已停但 udp443 仍被 REJECT，
-    # 关闭状态下部分 App 会一直转圈。
+    # 旧版 AE6_OUT 与 mihomo 的 IPv6 9000 黑洞都要看：留着时 mihomo 已停，
+    # 部分 App 仍会一直转圈。
     was_disabled=1
-    if iptables -t nat -S OUTPUT 2>/dev/null | grep -q -- '-j AE_OUT' \
-      || iptables -S OUTPUT 2>/dev/null | grep -q -- '-j AE_QUIC' \
-      || ip6tables -S OUTPUT 2>/dev/null | grep -qE -- '-j AE(6_OUT|_QUIC6)'; then
+    # 只认本模块独占的 v6 状态与自己的旧特征条目（完整组合，不按裸端口）：AE_OUT 是共享链，
+    # 它的挂载永远在，拿它当「还在接管」的证据会导致每 2 秒清一次、清不到头。
+    if ipv6_blackholed \
+      || ip6tables -S OUTPUT 2>/dev/null | grep -q -- '-j AE6_OUT' \
+      || own_legacy_present; then
       clear_rules
       log "disabled: rules cleared -> direct"
     fi
@@ -572,20 +558,22 @@ while true; do
   if [ "$was_disabled" = "1" ]; then
     was_disabled=0
     apply_rules
-    dns_prio
     log "resume: rules reapplied after disabled cleared"
   fi
 
   if [ -f "$FAILOPEN" ]; then
     # fail-open：内核起不来或已经死了，此时劫持链还在就是"闷死"——流量被塞进
-    # 7892 却没人接，连直连都出不去。这里主动拆掉劫持，退回真直连：
+    # 已停的内核却没人接，连直连都出不去。这里主动拆掉劫持，退回真直连：
     # 宁可境外站打不开，也不能整机没网。
     #
     # 标记里是时间戳，超过 10 分钟视为残留（aeui 可能已被杀），自动作废。
     fo_age=$(( $(date +%s) - $(cat "$FAILOPEN" 2>/dev/null || echo 0) ))
     if [ "$fo_age" -lt 600 ]; then
-      if iptables -t nat -S OUTPUT 2>/dev/null | grep -q -- '-j AE_OUT' \
-        || iptables -S OUTPUT 2>/dev/null | grep -q -- '-j AE_QUIC'; then
+      # 判据同关闭态：只看本模块独占的 v6 状态与自己留下的旧特征条目，
+      # 不去看共享链 AE_OUT 的挂载（它永远在，看了就会每 2 秒白清一次）。
+      if ipv6_blackholed \
+        || ip6tables -S OUTPUT 2>/dev/null | grep -q -- '-j AE6_OUT' \
+        || own_legacy_present; then
         clear_rules
         log "failopen: core unhealthy, rules cleared -> direct"
       fi
@@ -605,9 +593,11 @@ while true; do
     log "net changed [$LAST_IF -> $NOW_IF], reapply"
     LAST_IF=$NOW_IF
     apply_rules
-    dns_prio
   fi
   pgrep -x aeui >/dev/null || start_ui
+  # mihomo 每次热加载/重启都会把 IPv6 的 pref 9000 unreachable 重新插回来；
+  # 2 秒级直接清掉，避免系统 IPv6 在配置更新后被黑洞最多 20 秒。
+  ipv6_restore
 
   # 重活（约 20 秒一次）：进程看护、规则校验、日志轮转，避免每 2 秒刷一遍日志和 iptables
   tick=$((tick+1))
@@ -618,6 +608,19 @@ while true; do
     # 每轮对一次，比等它打架再收拾便宜。
     [ "$(cat "$PIDF" 2>/dev/null)" = "$$" ] || { echo $$ > "$PIDF"; log "pidfile 自愈: 重写为 $$"; }
     pgrep -x aeui >/dev/null || start_ui
+    # 内存看护：配置失控或自环时 mihomo 会持续涨 RSS，涨到把设备拖死之前先杀掉重启。
+    # 阈值 512 MB，与 verify.ps1 的 -RssLimitMB 一致；正常高峰在 140 MB 量级（实测 110~140）。
+    # 只查 core_pids：带宽探测实例（bwprobe）是临时进程，不该按主内核的阈值杀。
+    for cp in $(core_pids); do
+      crss=$(awk '/^VmRSS/{print $2}' "/proc/$cp/status" 2>/dev/null)
+      [ -n "$crss" ] || continue
+      if [ "$crss" -gt 524288 ]; then
+        log "core RSS ${crss}kB > 512MB, kill and restart"
+        kill -9 "$cp" 2>/dev/null
+        sleep 1
+        start_core
+      fi
+    done
     # aeui 不在时临时接管切换；后台跑，测延迟最多十几秒，不能卡住主循环
     ae_guard &
     if [ -n "$(core_pids)" ]; then
@@ -626,10 +629,7 @@ while true; do
       log "core dead, restart"; start_core
     fi
     dedup_core
-    clean_bad
-    dns_tcp_fix
     rules_ok || { log "rules lost, reapply"; apply_rules; }
-    dns_prio
     rotate_logs
   fi
 

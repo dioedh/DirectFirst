@@ -24,12 +24,17 @@ const (
 	poolAllCap = firstCap + altCap
 	// poolRankCap 排名表保留条数。
 	poolRankCap = poolAllCap
+	// udpFirstCap UDP 出口组最多挂几条：与主出口组同宽，保持 fallback 顶线能力。
+	udpFirstCap = 5
 )
 
-// poolStations 三个基线站，顺序即页面展示顺序。
-// siteYT 不单独成站：YouTube 与 Google 同源，合并开关后探 yt 等于探 gg，
-// 多一站只会白吃探测预算，并让覆盖数虚高却没有区分度。
-var poolStations = []int{siteGG, siteTG, siteGH}
+// poolStations 四个基线站，顺序即健康列展示顺序。
+//
+// YouTube 的规则开关跟随 Google（gg），但健康样本必须独立采集、独立计分：
+// 同一个 Google 域名可达，不代表 www.youtube.com / googlevideo 视频链路可达。
+// 把 yt 映射成 gg 会让“gstatic 能通、YouTube 打不开”的线拿到同样的覆盖分，
+// 这是“有节点但 YouTube 出不去”的结构性漏判，不是某个域名的小毛病。
+var poolStations = []int{siteGG, siteYT, siteTG, siteGH}
 
 // nodeStat 一条线的排序键，三个字段由同一次扫描算出。
 // nodeStat 一条线的统计口径。
@@ -198,7 +203,32 @@ func freshSampleCount(m speedSnap) int {
 }
 
 // assignPools 用给到的样本重算排名表，幂等。全模块唯一的排序落点。
+// 能力表从当前配置读取；读不到时按"全部不能 UDP"处理。
 func assignPools(p *Pools, all []string, m speedSnap) bool {
+	return assignPoolsWithCaps(p, all, m, loadNodeCaps())
+}
+
+// assignPoolsBoot 开机恢复专用：样本/能力表可能还没齐，UDP 组按磁盘原样保留，
+// 不允许因为"这一拍没有候选"就清空。运行期由 assignPools 按新鲜失败样本清空。
+func assignPoolsBoot(p *Pools, all []string, m speedSnap) bool {
+	return assignPoolsBootWithCaps(p, all, m, loadNodeCaps())
+}
+
+func assignPoolsBootWithCaps(p *Pools, all []string, m speedSnap, caps map[string]nodeCap) bool {
+	return assignPoolsMode(p, all, m, caps, false)
+}
+
+func assignPoolsWithCaps(p *Pools, all []string, m speedSnap, caps map[string]nodeCap) bool {
+	return assignPoolsMode(p, all, m, caps, true)
+}
+
+// assignPoolsMode 主排名与 UDP 排名同源同门槛，各自独立截断。
+//
+// 主排名仍是"覆盖站数 → 平均吞吐"，决定 TCP 与 MATCH 出口；
+// UDP 排名只在声明可承载 UDP 的节点里排，决定 QUIC/HTTP3 出口。
+// 两条表同时更新，避免主路径换到 HTTP-only 节点后 QUIC 全网无出口。
+// updateUDP=false 时只更新主表，UDP 组按磁盘原样保留，供开机恢复使用。
+func assignPoolsMode(p *Pools, all []string, m speedSnap, caps map[string]nodeCap, updateUDP bool) bool {
 	if p == nil {
 		return false
 	}
@@ -211,9 +241,13 @@ func assignPools(p *Pools, all []string, m speedSnap) bool {
 	type cand struct {
 		n  string
 		st nodeStat
+		// yt 该节点在 YouTube 站有新鲜可达样本。排序仍用 st，
+		// 这个标记只负责“首选段至少留一条 YouTube 能连的线”，
+		// 避免四条线全过 gstatic、却全部打不开 YouTube 时整组一起失效。
+		yt bool
 	}
-	// 排序权重只算开启的站（理由见 statSites）。四站全关时退回四站口径：
-	// 池还要服务 MATCH 兜底的其他域，不能因为四个开关都关就把池清空。
+	// 排序权重只算开启的站（理由见 statSites）。三个用户开关全关时退回三站口径，
+	// 并把派生的 yt 一起打开：池还要服务 MATCH 兜底的其他域，不能因为全关就把池清空。
 	on := siteOnMap()
 	enableN := 0
 	for _, k := range siteOnKeys {
@@ -227,11 +261,13 @@ func assignPools(p *Pools, all []string, m speedSnap) bool {
 		}
 		enableN = len(siteOnKeys)
 	}
+	on["yt"] = on["gg"]
 	minReach := 2
 	if enableN < minReach {
 		minReach = enableN
 	}
 	cands := make([]cand, 0, len(all))
+	udpCands := make([]cand, 0, len(all))
 	seen := make(map[string]bool, len(all))
 	for _, n := range all {
 		if n == "" || seen[n] {
@@ -245,36 +281,144 @@ func assignPools(p *Pools, all []string, m speedSnap) bool {
 		if st.Reach < minReach || st.Cover == 0 {
 			continue
 		}
-		cands = append(cands, cand{n: n, st: st})
+		c := cand{n: n, st: st, yt: siteFresh(m, n, siteYT)}
+		cands = append(cands, c)
+		if caps[n].UDP {
+			udpCands = append(udpCands, c)
+		}
 	}
+	changed := false
+
 	// 新候选不足当前池一半时保留原池，不重排。样本 15 分钟一批老化：22:41 测的
 	// 15 条到 22:56 陆续过期、只剩 1 条还算新鲜，旧逻辑照排就把 15 条削成 1 条
 	// （现场实录：池 1 条、页面显示全不可用，而出口 gstatic 204 / youtube 200 是通的）。
 	// 用"一半"而不是"填满容量"，正常测速后候选远多于一半，不会被这条挡住。
-	if len(p.Rank) >= firstCap && len(cands)*2 < len(p.Rank) {
-		return false
+	mainHold := len(p.Rank) >= firstCap && len(cands)*2 < len(p.Rank)
+	if !mainHold {
+		sort.SliceStable(cands, func(i, j int) bool {
+			return rankLess(cands[i].n, cands[i].st, cands[j].n, cands[j].st)
+		})
+		n := len(cands)
+		if n > poolRankCap {
+			n = poolRankCap
+		}
+		cands = cands[:n]
+		// 首选段至少保留一条 YouTube 新鲜的线。排序仍按覆盖/吞吐，
+		// 只在“没有任何一条 YT 线”时把候补里最好的一条换进末位，
+		// 不改变其余名次，也不把整池交给 YouTube 特判。
+		if n > 0 {
+			firstN := n
+			if firstN > firstCap {
+				firstN = firstCap
+			}
+			hasYT := false
+			for i := 0; i < firstN; i++ {
+				if cands[i].yt {
+					hasYT = true
+					break
+				}
+			}
+			if !hasYT && firstN > 0 {
+				for j := firstN; j < n; j++ {
+					if cands[j].yt {
+						cands[firstN-1], cands[j] = cands[j], cands[firstN-1]
+						break
+					}
+				}
+			}
+		}
+		rank := make([]string, 0, n)
+		rows := make([]rankRow, 0, n)
+		for _, c := range cands {
+			rank = append(rank, c.n)
+			rows = append(rows, rankRow{N: c.n, Cov: c.st.Reach, Bps: c.st.Mean})
+		}
+		first := len(rank)
+		if first > firstCap {
+			first = firstCap
+		}
+		if !sameStr(p.Rank, rank) || p.First != first || !sameRows(p.Rows, rows) {
+			changed = true
+		}
+		p.Rank = rank
+		p.First = first
+		p.Rows = rows
 	}
-	sort.SliceStable(cands, func(i, j int) bool {
-		return rankLess(cands[i].n, cands[i].st, cands[j].n, cands[j].st)
-	})
-	n := len(cands)
-	if n > poolRankCap {
-		n = poolRankCap
+
+	// UDP 表独立收敛。没有 UDP 候选时不能无脑清空：样本没轮到这块时
+	// 旧组还在工作；只有旧成员确实被新一轮样本测过、且全不合格，才清空。
+	// 新候选不足旧组一半时也保留旧组，让 fallback 仍有顶线余量。
+	if updateUDP {
+		if len(udpCands) > 0 {
+			if len(p.UDPRank) >= 3 && len(udpCands)*2 < len(p.UDPRank) {
+				return changed
+			}
+			sort.SliceStable(udpCands, func(i, j int) bool {
+				return rankLess(udpCands[i].n, udpCands[i].st, udpCands[j].n, udpCands[j].st)
+			})
+			n := len(udpCands)
+			if n > udpFirstCap {
+				n = udpFirstCap
+			}
+			udpCands = udpCands[:n]
+			// QUIC 出口同样至少留一条 YouTube 新鲜的线；组里有 UDP 能力
+			// 却没有 YouTube 证据时，视频仍会先撞在 QUIC 上失败。
+			if n > 0 {
+				hasYT := false
+				for i := 0; i < n; i++ {
+					if udpCands[i].yt {
+						hasYT = true
+						break
+					}
+				}
+				if !hasYT {
+					for j := 0; j < n; j++ {
+						if udpCands[j].yt {
+							udpCands[0], udpCands[j] = udpCands[j], udpCands[0]
+							break
+						}
+					}
+				}
+			}
+			rank := make([]string, 0, n)
+			for _, c := range udpCands {
+				rank = append(rank, c.n)
+			}
+			first := len(rank)
+			if !sameStr(p.UDPRank, rank) || p.UDPFirst != first {
+				changed = true
+			}
+			p.UDPRank = rank
+			p.UDPFirst = first
+		} else if len(p.UDPRank) > 0 {
+			// “没有 UDP 候选”不等于“旧成员都已实测不能 UDP”。
+			// 能力表来自 config.yaml：配置没读回、或某条旧成员不在表里时，
+			// 这里是未知，不是失败。只有旧成员全部在能力表里、且至少一条
+			// 有新鲜样本且声明 udp=false，才允许清空；否则保留磁盘组。
+			known, failed := 0, false
+			for _, n := range p.UDPRank {
+				c, ok := caps[n]
+				if !ok {
+					continue
+				}
+				known++
+				if c.UDP {
+					continue
+				}
+				if nodeFresh(m, n) {
+					failed = true
+				}
+			}
+			if known == len(p.UDPRank) && known > 0 && failed {
+				changed = true
+				p.UDPRank = nil
+				p.UDPFirst = 0
+				logf("udp pool cleared: 旧组员全部有新鲜样本且能力表声明 udp=false")
+			} else if known < len(p.UDPRank) {
+				logf("udp pool preserved: 能力表不完整 known=%d/%d", known, len(p.UDPRank))
+			}
+		}
 	}
-	rank := make([]string, 0, n)
-	rows := make([]rankRow, 0, n)
-	for _, c := range cands[:n] {
-		rank = append(rank, c.n)
-		rows = append(rows, rankRow{N: c.n, Cov: c.st.Reach, Bps: c.st.Mean})
-	}
-	first := len(rank)
-	if first > firstCap {
-		first = firstCap
-	}
-	changed := !sameStr(p.Rank, rank) || p.First != first || !sameRows(p.Rows, rows)
-	p.Rank = rank
-	p.First = first
-	p.Rows = rows
 	return changed
 }
 
@@ -317,7 +461,10 @@ func rankLive(n string) nodeStat { return statOf(speedSnapshot(), n) }
 // ---------------- 池下发 ----------------
 
 // reloadPoolsForce 重排一次并无条件下发到内核出口组。
+// 只给手动动作（全量测速、一键重拉、池内测速）用；自动路径走 reloadPoolsAuto，
+// 由追快模式决定要不要换首位。
 func reloadPoolsForce() bool {
+	autoSettle.clear()
 	poolOpMu.Lock()
 	p := loadPools()
 	p.sanitize(validNodes())
@@ -332,16 +479,85 @@ func reloadPoolsForce() bool {
 		logf("reload pools failed: %v", err)
 		return false
 	}
-	return len(p.Rank) > 0
+	return len(p.Rank) > 0 || len(p.UDPRank) > 0
 }
 
-// reloadPoolsAfterVerify 只在下发内容确有变化时才下发，返回是否变化。
-func reloadPoolsAfterVerify() bool {
+// reloadPoolsAuto 自动路径：重排后用追快模式收敛，再决定是否下发。
+//
+// 追快开着：证据排名一变就采纳（与旧行为一致）。
+// 追快关着：当前首位仍有效且未被明显超过时保持原排名，不落盘、不重载配置；
+// 只有当前首位失效，或新首位覆盖更多/吞吐高出 50% 连续两拍，才换。
+func reloadPoolsAuto() bool {
+	poolOpMu.Lock()
 	p := loadPools()
-	if !poolNeedsSync(p, listNodes()) {
+	p.sanitize(validNodes())
+	cand := p
+	if !assignPools(&cand, listNodes(), speedSnapshot()) {
+		poolOpMu.Unlock()
 		return false
 	}
-	return reloadPoolsForce()
+	sameMain := sameStr(p.Rank, cand.Rank) && p.First == cand.First
+	udpChanged := !sameStr(p.UDPRank, cand.UDPRank) || p.UDPFirst != cand.UDPFirst
+	if sameMain && !udpChanged {
+		// 名次没动，只是冻结读数更新：落盘给页面看新数字，不重建出口组。
+		// 否则每 30 秒一次吞吐采样都会触发配置重载。
+		if !sameRows(p.Rows, cand.Rows) {
+			savePools(cand)
+		}
+		poolOpMu.Unlock()
+		return false
+	}
+	// UDP 组与主组互不影响：主排名被追快模式压住时，UDP 排名变了也要下发，
+	// 否则 QUIC 会一直挂在旧组上。
+	if sameMain && udpChanged {
+		savePools(cand)
+		poolOpMu.Unlock()
+		mu.Lock()
+		err := setGroupProxies(cand)
+		mu.Unlock()
+		if err != nil {
+			logf("reload udp pool failed: %v", err)
+			return false
+		}
+		return len(cand.UDPRank) > 0
+	}
+	out, changed := settlePools(p, cand, fastMode(), &autoSettle)
+	if !changed {
+		if !udpChanged {
+			poolOpMu.Unlock()
+			return false
+		}
+		// 主排名维持原样，但 UDP 组要跟上新样本；只改 UDP 字段后下发。
+		out.UDPRank = cand.UDPRank
+		out.UDPFirst = cand.UDPFirst
+		changed = true
+	}
+	savePools(out)
+	poolOpMu.Unlock()
+
+	mu.Lock()
+	err := setGroupProxies(out)
+	mu.Unlock()
+	if err != nil {
+		logf("reload pools failed: %v", err)
+		return false
+	}
+	logf("pool settle: %s", poolSummary(out))
+	return len(out.Rank) > 0 || len(out.UDPRank) > 0
+}
+
+// siteFresh 单站是否在保鲜期内“连得上”。只看可达，不要求测出吞吐：
+// 排名权重仍用 statSites 的 Reach；本函数只用于首选段的 YouTube 保底判断。
+func siteFresh(m speedSnap, n string, s int) bool {
+	if s < 0 || s >= siteN {
+		return false
+	}
+	si, ok := m[n]
+	if !ok {
+		return false
+	}
+	ss := si.S[s]
+	return ss.OK && ss.At > 0 && time.Since(time.Unix(ss.At, 0)) <= speedTTL
 }
 
 // siteCovered 单站是否"有效覆盖"：同一条记录里可达、吞吐>0、且仍新鲜。

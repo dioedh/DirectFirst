@@ -4,7 +4,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -49,18 +48,11 @@ func proxiedDNS(group string) []string {
 	return []string{"https://1.1.1.1/dns-query#" + group}
 }
 
-// writeDNSList 把 DNS 白名单写给 guard.sh。
-// mihomo 以 root 运行，它发出的 53 端口请求同样会命中 AE_OUT 的 REDIRECT；
-// 如果不按这份列表放行，解析会被劫持回 1053，自己查自己成死循环。
-func writeDNSList(up []string) {
-	_ = os.MkdirAll(pth("run"), 0755)
-	if err := writeFileAtomic(pth("run/dns.list"), []byte(strings.Join(up, "\n")+"\n"), 0644); err != nil {
-		logf("dns: 写白名单失败: %v", err)
-	}
-}
+// useDNSWhitelist 已删除：本模块自 v5.0.0 起不再往 AE_OUT 写任何 53 条目，
+// 53 入口整条归 dns-filter，因此不存在"自己的解析请求被自己劫持"这回事，
+// 那份 run/dns.list 白名单写了也没有任何执行者会读，属旧逻辑残留。
 
-// applyRules 让 guard 立即按最新白名单重建 iptables。
-// 必须在 reloadCore 之前：先放行新 DNS，再让核心去用，顺序反了就是一轮死循环。
+// applyRules 让 guard 立即按最新状态重建规则链（AE_OUT 挂载、IPv6 归还系统、白名单 uid 路由）。
 func applyRules() {
 	if err := exec.Command("sh", filepath.Join(dataDir, "guard.sh"), "apply").Run(); err != nil {
 		logf("dns: 重建规则失败: %v", err)
@@ -77,7 +69,6 @@ func applyRules() {
 // 不重载（幂等，不打扰正在跑的连接）；不一致才写回并 reload。
 func syncStatic() {
 	up := dnsUpstreams()
-	writeDNSList(up)
 
 	b, err := os.ReadFile(pth("config.yaml"))
 	if err != nil {
@@ -99,7 +90,8 @@ func syncStatic() {
 	if err != nil {
 		return
 	}
-	// 先放行新 DNS，再让核心切过去：顺序反了就是一轮自己查自己的死循环
+	// 规则先行，核心随后：新配置里的 DNS/规则段生效前先把链挂好，
+	// 避免核心切到新配置那一瞬间出现无规则窗口。
 	applyRules()
 	if err := writeFileAtomic(pth("config.yaml"), nb, 0644); err != nil {
 		logf("cfg: 写配置失败: %v", err)

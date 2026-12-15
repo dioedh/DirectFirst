@@ -1,14 +1,15 @@
 package main
 
 // ============================================================================
-// 池子系统（单池版，v3.8）
+// 池子系统（双表版，v3.8 单表 → v8 主表 + UDP 表）
 //
-// 只有一张排名表：前 firstCap(5) 条为首选（内核出口组正在用），
-// 其后为备选（已测好、随时升位）。除这 10 条以外的节点属于候选池，
-// 静置不巡检，只在需要补位时被取样。
+// 主表：前 firstCap(5) 条为主出口首选（TCP/MATCH 在用），其后为备选。
+// UDP 表：只收配置声明可承载 UDP 的节点，前 udpFirstCap(5) 条挂 AUTO-UDP，
+// 专接 QUIC/HTTP3；组空时规则落 REJECT，逼应用回落 TCP。
+// 两张表共享同一批样本与同一套门槛，避免主路径换到 HTTP-only 节点后 QUIC 无出口。
 //
-// 出口组由内核原生 select 承担：不做任何健康探测，也不会自行换线。
-// 组内成员就是首选段前 5 条，出口停在哪条完全由 aeui 下发决定。
+// 出口组由内核原生 fallback 承担：成员顺序就是出口顺序，当前成员连续
+// 失败时内核自动顶下一条；池外观测与重排由 aeui 负责。
 // ============================================================================
 
 import (
@@ -24,11 +25,15 @@ import (
 )
 
 const (
-	// poolSchemaV 池结构版本。v7 = 单表（rank + first）。
-	poolSchemaV = 7
+	// poolSchemaV 池结构版本。v8 = 主排名 + UDP 专用排名。
+	poolSchemaV = 8
 
-	// accGroup 唯一出口组的名字。所有需要代理的规则都指向它。
+	// accGroup 主出口组：承载 TCP 与不支持 UDP 的节点。
 	accGroup = "AUTO"
+
+	// udpGroup UDP 专用出口组：只收配置里声明 udp=true 的节点。
+	// QUIC/HTTP3 先投这里；组空时才 REJECT，让应用回落 TCP 走 accGroup。
+	udpGroup = "AUTO-UDP"
 
 	// probeGroup 探测专用组：select 类型，成员是全部节点。
 	//
@@ -63,11 +68,15 @@ func sinceReload() time.Duration {
 	return time.Since(time.Unix(0, t))
 }
 
-// Pools 唯一排名表：Rank 前 First 条为首选，其余为备选。
+// Pools 排名表：Rank 前 First 条为主出口首选，其余为备选。
+// UDPRank 是同一批候选里"配置声明可承载 UDP"的独立排名：QUIC 只投它，
+// 与主排名同源、同门槛、同保鲜期，避免主路径选了 HTTP 节点后全网替它兜底。
 type Pools struct {
 	V         int      `json:"v"`
 	Rank      []string `json:"rank"`
 	First     int      `json:"first"`
+	UDPRank   []string `json:"udp_rank"`
+	UDPFirst  int      `json:"udp_first"`
 	Cursor    int      `json:"cursor"`
 	LastApply string   `json:"last_apply"`
 	// Rows 排名那一刻的覆盖与吞吐（冻结值）。页面只显示这一组，
@@ -110,6 +119,19 @@ func (p *Pools) sanitize(valid map[string]bool) bool {
 		p.First = len(p.Rank)
 		changed = true
 	}
+	uk := p.UDPRank[:0]
+	for _, n := range p.UDPRank {
+		if valid[n] {
+			uk = append(uk, n)
+		} else {
+			changed = true
+		}
+	}
+	p.UDPRank = uk
+	if p.UDPFirst > len(p.UDPRank) {
+		p.UDPFirst = len(p.UDPRank)
+		changed = true
+	}
 	if changed {
 		logf("pool sanitize: 剔除不在当前配置里的池成员，%s", poolSummary(*p))
 	}
@@ -135,18 +157,22 @@ func trimValid(xs []string, valid map[string]bool, changed *bool) []string {
 // poolCounts 给 /api/state 用：池内总条数与首选/备选条数。
 func poolCounts(p Pools) map[string]interface{} {
 	return map[string]interface{}{
-		"total": len(p.Rank),
-		"first": len(poolFirst(&p)),
-		"alt":   len(poolAlt(&p)),
+		"total":     len(p.Rank),
+		"first":     len(poolFirst(&p)),
+		"alt":       len(poolAlt(&p)),
+		"udp_total": len(p.UDPRank),
+		"udp_first": len(udpGroupMembers(p)),
 	}
 }
 
 // poolLists 给页面用：一张表，附带状态标签。
 func poolLists(p Pools) map[string]interface{} {
 	return map[string]interface{}{
-		"rank":  p.Rank,
-		"first": poolFirst(&p),
-		"alt":   poolAlt(&p),
+		"rank":      p.Rank,
+		"first":     poolFirst(&p),
+		"alt":       poolAlt(&p),
+		"udp_rank":  p.UDPRank,
+		"udp_first": udpGroupMembers(p),
 	}
 }
 
@@ -175,9 +201,11 @@ func poolLineN(p Pools) map[string]interface{} {
 // poolRank 给页面用：排序结果与切分位置。
 func poolRank(p Pools) map[string]interface{} {
 	return map[string]interface{}{
-		"rank":  p.Rank,
-		"first": p.First,
-		"n":     len(p.Rank),
+		"rank":      p.Rank,
+		"first":     p.First,
+		"n":         len(p.Rank),
+		"udp_rank":  p.UDPRank,
+		"udp_first": udpGroupMembers(p),
 	}
 }
 
@@ -239,19 +267,32 @@ func poolFingerprint(p Pools) string {
 	}
 	b.WriteString("|f:")
 	b.WriteString(fmt.Sprint(p.First))
+	b.WriteString("|u:")
+	for i, n := range p.UDPRank {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(n)
+	}
+	b.WriteString("|uf:")
+	b.WriteString(fmt.Sprint(p.UDPFirst))
 	return b.String()
 }
 
 // poolSummary 给日志/页面用。
 func poolSummary(p Pools) string {
-	return fmt.Sprintf("total=%d first=%d alt=%d", len(p.Rank), len(poolFirst(&p)), len(poolAlt(&p)))
+	return fmt.Sprintf("total=%d first=%d alt=%d udp_total=%d udp_first=%d",
+		len(p.Rank), len(poolFirst(&p)), len(poolAlt(&p)), len(p.UDPRank), len(udpGroupMembers(p)))
 }
 
 // resLine 给 UI 文案用。
 
-// inPool 该节点是否在排名表里。
+// inPool 该节点是否在任一张排名表里（主出口或 UDP 出口）。
 func inPool(p Pools, n string) bool {
-	_, ok := indexIn(p.Rank, n)
+	if _, ok := indexIn(p.Rank, n); ok {
+		return true
+	}
+	_, ok := indexIn(p.UDPRank, n)
 	return ok
 }
 
@@ -267,9 +308,9 @@ func indexIn(xs []string, n string) (int, bool) {
 // 池内只按 覆盖站数 → 覆盖站平均吞吐 → 名字 排序（见 pools5.go 的 rankLess），
 // 不再有"死/未知"状态机，也没有第二条通往排序的入口。
 
-// poolProbeList 本轮应复测的成员（池内全部）。
+// poolProbeList 本轮应复测的成员（主池 + UDP 池，去重）。
 func poolProbeList(p Pools) []string {
-	return append([]string{}, p.Rank...)
+	return poolUnion(p)
 }
 
 // rowDelay / setRowDelay 保留给页面展示接口字段。
@@ -291,6 +332,15 @@ func loadPools() Pools {
 	}
 	if p.First > len(p.Rank) {
 		p.First = len(p.Rank)
+	}
+	if p.UDPFirst <= 0 && len(p.UDPRank) > 0 {
+		p.UDPFirst = len(p.UDPRank)
+		if p.UDPFirst > udpFirstCap {
+			p.UDPFirst = udpFirstCap
+		}
+	}
+	if p.UDPFirst > len(p.UDPRank) {
+		p.UDPFirst = len(p.UDPRank)
 	}
 	return p
 }
@@ -327,6 +377,13 @@ func poolUnion(p Pools) []string {
 		seen[n] = true
 		out = append(out, n)
 	}
+	for _, n := range p.UDPRank {
+		if n == "" || seen[n] {
+			continue
+		}
+		seen[n] = true
+		out = append(out, n)
+	}
 	return out
 }
 
@@ -348,6 +405,22 @@ func groupMembers(p Pools) []string {
 	return out
 }
 
+// udpGroupMembers UDP 出口组成员：UDP 专用排名的前 groupMax 条。
+// 组空时调用方必须把 QUIC 规则落成 REJECT，不能留一个空组让内核拒绝加载。
+func udpGroupMembers(p Pools) []string {
+	n := len(p.UDPRank)
+	if p.UDPFirst > 0 && p.UDPFirst < n {
+		n = p.UDPFirst
+	}
+	if n > groupMax {
+		n = groupMax
+	}
+	if n <= 0 {
+		return nil
+	}
+	return append([]string{}, p.UDPRank[:n]...)
+}
+
 // setGroupProxies 重建出口组并下发一次配置。
 //
 // 出口组是内核原生 fallback：成员顺序就是出口优先级，首位是首选。
@@ -366,22 +439,19 @@ func setGroupProxies(p Pools) error {
 	if len(members) == 0 {
 		members = []string{"DIRECT"}
 	}
+	udpMembers := udpGroupMembers(p)
 	// 探测组必须在每次下发配置时一起重建，否则 reload 后 PROBE 组会消失、
 	// 专用口没有可挂的组。
 	names := proxyNamesFromConfig(cfg)
-	cfg["proxy-groups"] = []interface{}{
-		map[string]interface{}{
-			"name":             accGroup,
-			"type":             "fallback",
-			"url":              "https://www.gstatic.com/generate_204",
-			"interval":         300,
-			"timeout":          2000,
-			"max-failed-times": 3,
-			"lazy":             false,
-			"proxies":          members,
-		},
-		buildProbeGroup(names),
+	groups := buildAccGroup(members)
+	if len(udpMembers) > 0 {
+		groups = append(groups, buildUDPGroup(udpMembers))
 	}
+	groups = append(groups, buildProbeGroup(names))
+	cfg["proxy-groups"] = groupList(groups)
+	// 规则与组必须同一次下发：UDP 组为空就把 QUIC 打回 REJECT，
+	// 组非空就让 QUIC 走专用出口，避免"组在、规则还拦着"或"规则放行、组已空"。
+	cfg["rules"] = buildRulesWith(len(udpMembers) > 0)
 	cfg["listeners"] = []interface{}{probeListener()}
 	out, err := marshalCfg(cfg)
 	if err != nil {
@@ -398,31 +468,17 @@ func setGroupProxies(p Pools) error {
 
 // fillPoolsFromHealth 建配置后按健康表零探测垫池。
 
-// poolSweeper 巡检拍子：只负责"按最新证据重排 + 变化即下发"。
-
-// sweepOnce 一轮收敛：重排一次，有变化就下发。
-
-// poolPass 返回下一拍间隔：固定 60 秒。
-
-// poolNeedsSync 池表与当前证据是否已经不一致。判定与排序同一口径，
-// 拿一份冻结样本重排一次，比对排名与切分位置是否变化。
-func poolNeedsSync(p Pools, all []string) bool {
-	np := p
-	assignPools(&np, all, speedSnapshot())
-	return !sameStr(p.Rank, np.Rank) || p.First != np.First
-}
-
 // poolsUsable 池内是否至少有一条可用。判定与排序同源，不留第二套计数。
 func poolsUsable(p Pools) bool { return poolAliveCount(p) > 0 }
 
 // groupMax 出口组最多挂几条线。
 //
-// select 组不做健康探测、不会自行换线，成员只用于"可被指定的出口清单"。
+// fallback 组会按健康检查结果自己顶线；成员只用于"可被指定的出口清单"。
 // 只挂首选段的前几条：备选段永远不进组，它只负责补位（首选掉一条，就从
 // 备选提拔一条进首选），避免"用着用着换到一条没实测过的线"。
 const groupMax = 5
 
-// buildAccGroup 生成唯一出口组（fallback）。成员的选取由 groupMembers 决定，
+// buildAccGroup 生成主出口组（fallback）。成员的选取由 groupMembers 决定，
 // 这里只负责把成员挂进组；成员为空才用 DIRECT 兜底，保证内核永远能启动。
 //
 // 组类型是 fallback：内核按名单顺序取第一个通过健康检查的成员，前一条
@@ -443,6 +499,30 @@ func buildAccGroup(members []string) []map[string]interface{} {
 		"lazy":             false,
 		"proxies":          members,
 	}}
+}
+
+// buildUDPGroup 生成 UDP 专用出口组。它只收能做 UDP 的节点：
+// 主出口组里混着 HTTP-only 节点时，QUIC 不会被它们接住，而是由这里兜。
+func buildUDPGroup(members []string) map[string]interface{} {
+	return map[string]interface{}{
+		"name":             udpGroup,
+		"type":             "fallback",
+		"url":              "https://www.gstatic.com/generate_204",
+		"interval":         300,
+		"timeout":          2000,
+		"max-failed-times": 3,
+		"lazy":             false,
+		"proxies":          members,
+	}
+}
+
+// groupList 把组列表转成 YAML 需要的 []interface{}；顺序就是配置里的组顺序。
+func groupList(groups []map[string]interface{}) []interface{} {
+	out := make([]interface{}, 0, len(groups))
+	for _, g := range groups {
+		out = append(out, g)
+	}
+	return out
 }
 
 // buildProbeGroup 探测专用组：select 类型，成员是全部节点。
@@ -489,6 +569,64 @@ func proxyNamesFromConfig(cfg map[string]interface{}) []string {
 	return out
 }
 
+// nodeCap 一条线的协议能力。UDP 只认配置声明或协议天然支持，
+// 不从"类型看起来像"猜：HTTP/SOCKS5 默认不能承载 UDP。
+type nodeCap struct {
+	Type string
+	UDP  bool
+}
+
+// proxyCapsFromConfig 一次扫完 proxies 段，返回 name → 能力。
+// 与 proxyNamesFromConfig 同源，避免另起一套节点遍历。
+func proxyCapsFromConfig(cfg map[string]interface{}) map[string]nodeCap {
+	ps, ok := cfg["proxies"].([]interface{})
+	if !ok {
+		return nil
+	}
+	out := make(map[string]nodeCap, len(ps))
+	for _, raw := range ps {
+		m, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		nm, _ := m["name"].(string)
+		if nm == "" {
+			continue
+		}
+		ty, _ := m["type"].(string)
+		udp := false
+		switch strings.ToLower(strings.TrimSpace(ty)) {
+		case "http", "https":
+			// HTTP/HTTPS 代理只有 CONNECT，承载不了 UDP。订阅里常把 http
+			// 写成 udp:true，这是脏数据，不能当成能力。
+			udp = false
+		case "hysteria", "hysteria2", "tuic", "wireguard":
+			// 这些协议本身就把 UDP 当承载，解析器没写 udp 键也必须算可 UDP。
+			udp = true
+		default:
+			if b, ok := m["udp"].(bool); ok {
+				udp = b
+			}
+		}
+		out[nm] = nodeCap{Type: ty, UDP: udp}
+	}
+	return out
+}
+
+// loadNodeCaps 从当前运行配置读能力表。配置读不到时返回 nil，
+// 排序层按"全部不支持 UDP"处理，UDP 组为空、QUIC 规则回落 REJECT。
+func loadNodeCaps() map[string]nodeCap {
+	b, err := os.ReadFile(pth("config.yaml"))
+	if err != nil {
+		return nil
+	}
+	var cfg map[string]interface{}
+	if yaml.Unmarshal(b, &cfg) != nil {
+		return nil
+	}
+	return proxyCapsFromConfig(cfg)
+}
+
 // urlForSite 内核健康检查用的目标：取该站目标链里最轻的那个。
 func urlForSite(s int) string {
 	if s >= 0 && s < siteN {
@@ -501,7 +639,23 @@ func urlForSite(s int) string {
 	return "https://www.gstatic.com/generate_204"
 }
 
+// ghIPCIDRs 是 GitHub 的 IP 段清单，本模块内的唯一真源。
+// guard.sh 的 site_cidrs gh 必须与本表逐条一致：那是关站放行用的同一组段，
+// 少一条，该段在关站时仍被兜底 REDIRECT 进代理池，TLS 一验就是 unknown authority。
+// 20.247.166 按 /24 收整段：现场实际钉在 .64，写 /28 覆盖不到。
+var ghIPCIDRs = []string{
+	"140.82.112.0/20",
+	"143.55.64.0/20",
+	"192.30.252.0/22",
+	"185.199.108.0/22",
+	"57.155.223.0/24",
+	"20.247.166.0/24",
+	"20.6.7.16/28",
+	"20.205.243.166/32",
+}
+
 // githubRules 必须排在最前，且不受动态学习结果影响。
+// 域名在前、IP 段在后：IP 段由 init 从 ghIPCIDRs 追加，顺序与原字面量一致。
 var githubRules = []string{
 	"DOMAIN-SUFFIX,github.com," + accGroup,
 	"DOMAIN-SUFFIX,githubusercontent.com," + accGroup,
@@ -511,10 +665,12 @@ var githubRules = []string{
 	"DOMAIN-SUFFIX,github.blog," + accGroup,
 	"DOMAIN-SUFFIX,githubstatus.com," + accGroup,
 	"DOMAIN-SUFFIX,ghcr.io," + accGroup,
-	"IP-CIDR,140.82.112.0/20," + accGroup + ",no-resolve",
-	"IP-CIDR,143.55.64.0/20," + accGroup + ",no-resolve",
-	"IP-CIDR,192.30.252.0/22," + accGroup + ",no-resolve",
-	"IP-CIDR,185.199.108.0/22," + accGroup + ",no-resolve",
+}
+
+func init() {
+	for _, c := range ghIPCIDRs {
+		githubRules = append(githubRules, "IP-CIDR,"+c+","+accGroup+",no-resolve")
+	}
 }
 
 // extraSiteRules 覆盖 geosite 里没有独立分类、或国内 CDN 会让 GEOIP,CN 误判成直连的境外站点。
@@ -641,8 +797,28 @@ func namePolicy() map[string]interface{} {
 // 整族改 DIRECT，交给外部专用加速模块接管。探测与池表测的是同一组站——
 // 测几个站就排几个站，不再出现"测四站、只按两站排序"的口径分裂。
 func buildRules() []string {
+	return buildRulesWith(len(udpGroupMembers(loadPools())) > 0)
+}
+
+// buildRulesWith 按"当前有没有 UDP 出口"生成 QUIC 规则：
+//   - 有：UDP/443、UDP/8443 投 AUTO-UDP，由能承载 UDP 的节点接住；
+//   - 没有：才 REJECT，逼应用回落 TCP 走 AUTO，不让直连 QUIC 黑洞卡住。
+//
+// 兜底只在"真的没有 UDP 出口"时出现，不再是全局常开的主路径。
+func buildRulesWith(udpExit bool) []string {
 	on := siteOnMap()
-	r := make([]string, 0, 24+len(extraSiteRules))
+	r := make([]string, 0, 26+len(extraSiteRules))
+	if udpExit {
+		r = append(r,
+			"AND,((NETWORK,udp),(DST-PORT,443)),"+udpGroup,
+			"AND,((NETWORK,udp),(DST-PORT,8443)),"+udpGroup,
+		)
+	} else {
+		r = append(r,
+			"AND,((NETWORK,udp),(DST-PORT,443)),REJECT",
+			"AND,((NETWORK,udp),(DST-PORT,8443)),REJECT",
+		)
+	}
 	for _, x := range githubRules {
 		r = append(r, ruleFor(x, on["gh"]))
 	}

@@ -28,7 +28,7 @@ func setSite(n string, s int, bps int64) {
 func TestStatOfCountsCoveredOnly(t *testing.T) {
 	const full, reachOnly, bpsOnly = "n0801", "n0802", "n0803"
 
-	for _, s := range poolStations[:3] {
+	for _, s := range poolStations {
 		setSite(full, s, 500<<10)
 	}
 	// 只写可达标记、没有吞吐：连得上但跑不动，不算覆盖。
@@ -43,8 +43,8 @@ func TestStatOfCountsCoveredOnly(t *testing.T) {
 	speedDropSite(bpsOnly, siteGG)
 
 	m := speedSnapshot()
-	if got := statOf(m, full).Cover; got != 3 {
-		t.Fatalf("三站齐备的线覆盖算成 %d，应为 3", got)
+	if got, want := statOf(m, full).Cover, len(poolStations); got != want {
+		t.Fatalf("四站齐备的线覆盖算成 %d，应为 %d", got, want)
 	}
 	if got := statOf(m, reachOnly).Cover; got != 0 {
 		t.Fatalf("只有可达标记、没有吞吐样本却记了 %d 站覆盖", got)
@@ -56,8 +56,8 @@ func TestStatOfCountsCoveredOnly(t *testing.T) {
 		t.Fatalf("样本里没有的线算出了覆盖 %d", got)
 	}
 	// 可达站数必须与吞吐站数分开算：标尺没拉下来不代表站连不上。
-	if got := statOf(m, full).Reach; got != 3 {
-		t.Fatalf("三站吞吐的线可达算成 %d，应为 3", got)
+	if got, want := statOf(m, full).Reach, len(poolStations); got != want {
+		t.Fatalf("四站吞吐的线可达算成 %d，应为 %d", got, want)
 	}
 	if got := statOf(m, reachOnly).Reach; got != len(poolStations) {
 		t.Fatalf("四站只可达的线可达算成 %d，应为 %d", got, len(poolStations))

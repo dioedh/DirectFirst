@@ -1157,10 +1157,17 @@ func baseConfig(all []map[string]interface{}) map[string]interface{} {
 			names = append(names, nm)
 		}
 	}
-	groups := append(buildAccGroup(groupMembers(loadPools())), buildProbeGroup(names))
+	p := loadPools()
+	members := groupMembers(p)
+	udpMembers := udpGroupMembers(p)
+	groups := buildAccGroup(members)
+	if len(udpMembers) > 0 {
+		groups = append(groups, buildUDPGroup(udpMembers))
+	}
+	groups = append(groups, buildProbeGroup(names))
 	return map[string]interface{}{
 		"mixed-port":          7890,
-		"redir-port":          7892,
+		"tun":                 tunSection(),
 		"allow-lan":           false,
 		"tcp-concurrent":      true,
 		"unified-delay":       true,
@@ -1198,7 +1205,7 @@ func baseConfig(all []map[string]interface{}) map[string]interface{} {
 			"skip-domain": []string{"+.push.apple.com", "Mijia Cloud"},
 		},
 		"proxies":      all,
-		"proxy-groups": groups,
+		"proxy-groups": groupList(groups),
 		// 探测专用口：只让 PROBE 组的流量走这里，主出口 AUTO 不受探测影响。
 		"listeners": []interface{}{probeListener()},
 		"rule-providers": map[string]interface{}{
@@ -1212,7 +1219,30 @@ func baseConfig(all []map[string]interface{}) map[string]interface{} {
 			// 所以这条 provider 与规则链里的 RULE-SET 永远成对。
 			"cn-domain": cnListProvider(),
 		},
-		"rules": buildRules(),
+		"rules": buildRulesWith(len(udpMembers) > 0),
+	}
+}
+
+// tunSection 分应用接管：只有 include-package 里列出的包走 TUN，其余一律不经内核。
+//
+// 白名单为空时直接把 tun 关掉：mihomo 的 include-package 为空等于「不限制」，
+// 开着会把整机流量都吞进内核，与「平时不占流量、需要时才接管」正好相反。
+// stack 用 mips：内核自研协议栈，Android 上不依赖系统防火墙放行；
+// strict-route 是 Android 下 DNS 劫持真正生效的前提（官方 TUN 文档明确要求）。
+func tunSection() map[string]interface{} {
+	pkgs := tunPkgsWithDeps()
+	if len(pkgs) == 0 {
+		return map[string]interface{}{"enable": false}
+	}
+	return map[string]interface{}{
+		"enable":                true,
+		"stack":                 "mips",
+		"auto-route":            true,
+		"auto-detect-interface": true,
+		"strict-route":          true,
+		"dns-hijack":            []string{"any:53", "tcp://any:53"},
+		"include-android-user":  []int{0},
+		"include-package":       pkgs,
 	}
 }
 
@@ -2122,11 +2152,12 @@ func buildHandler(w http.ResponseWriter, r *http.Request) {
 	go afterBuild()
 }
 
-// MatrixRow 全量矩阵的一行：只有三站，与 poolStations 逐位对应。
-// 旧的 yt / ww 两列已随站点合并删除——留着就是恒 0 的死字段。
+// MatrixRow 全量矩阵的一行：四站，与 poolStations 逐位对应。
+// YouTube 是独立健康列：它跟随 gg 开关，但不再复用 gg 的样本。
 type MatrixRow struct {
 	Name string `json:"name"`
 	GG   int    `json:"gg"`
+	YT   int    `json:"yt"`
 	TG   int    `json:"tg"`
 	GH   int    `json:"gh"`
 }
@@ -2521,7 +2552,7 @@ func matrixHandler(w http.ResponseWriter, r *http.Request) {
 	if !running && force {
 		running = true
 		go func() {
-			if _, err := applyMatrixGuarded(); err != nil {
+			if _, err := applyMatrixGuarded(false); err != nil {
 				logf("matrix: %v", err)
 			}
 		}()
@@ -2529,9 +2560,9 @@ func matrixHandler(w http.ResponseWriter, r *http.Request) {
 	if rows == nil {
 		rows = []MatrixRow{}
 	}
-	// 统计口径与池表、排序完全一致：只遍历 poolStations（三站），
-	// 不再按 siteN 扫全部槽位——旧写法会把已合并的 yt 槽和备用 www 槽
-	// 也一起统计，页面出现"4 站/5 站"的数字和排序用的站数根本对不上。
+	// 统计口径与池表、排序完全一致：遍历 poolStations（GG/YT/TG/GH）。
+	// 页面若只画三个开关列，这里多出的 yt 计数也不会被消费；
+	// 但排序层与矩阵层必须看到同一个四站口径。
 	okCnt := make(map[string]int, len(poolStations))
 	for _, s := range poolStations {
 		okCnt[siteKey[s]] = 0
@@ -2588,7 +2619,7 @@ func refullRun() {
 	}
 	logf("refull: 重拉完成 nodes=%d failedSubs=%d，开始全量测速", total, len(failed))
 
-	if _, err := applyMatrixCore(); err != nil {
+	if _, err := applyMatrixCore(false); err != nil {
 		logf("refull: 测速未完成 %v", err)
 		return
 	}
@@ -3414,6 +3445,11 @@ func observeLoop() {
 		if _, err := os.Stat(disabledF); err == nil {
 			continue
 		}
+		// 吞吐采样关掉后连连接表都不读：页面上该节点的速率显示会停在
+		// 上一次样本（15 分钟保鲜期内有效），过期归零，正是"停采样"的语义。
+		if !flowItem("sample") {
+			continue
+		}
 		observeSpeeds()
 	}
 }
@@ -3438,8 +3474,22 @@ func standDown() {
 	}
 	os.RemoveAll(pth("run/core.lock"))
 	// 必须立即清规则：内核已停还留着 REDIRECT，国内站会变成秒失败，用户要的
-	// "关掉就能恢复上网"就失效了。IPv6 那条 AE6_OUT 尤其不能漏。
+	// "关掉就能恢复上网"就失效了。旧版 AE6_OUT 与 mihomo 的 IPv6 9000 黑洞也要
+	// 一起清，否则关闭模块后系统 IPv6 仍然出不去。
 	exec.Command("sh", filepath.Join(dataDir, "guard.sh"), "clear").Run()
+}
+
+// restorePoolsAfterResume 热激活后的池恢复：核心刚起时配置/能力表可能还没就绪，
+// 逐次重试，直到磁盘池重新写回出口组；没有 UDP 节点时不会无限等。
+func restorePoolsAfterResume() {
+	for i := 0; i < 3; i++ {
+		if applyPoolsFromDisk() > 0 {
+			if len(loadPools().UDPRank) > 0 {
+				return
+			}
+		}
+		time.Sleep(2 * time.Second)
+	}
 }
 
 func toggleHandler(w http.ResponseWriter, r *http.Request) {
@@ -3460,6 +3510,9 @@ func toggleHandler(w http.ResponseWriter, r *http.Request) {
 		go func() {
 			time.Sleep(1500 * time.Millisecond)
 			exec.Command("sh", guardSh, "apply").Run()
+			// 热激活只重启内核，不会自动跑开机恢复；配置里若还是上一次的
+			// 空 AUTO-UDP，YouTube 的 QUIC 会先撞 REJECT。恢复事务在这里补跑。
+			restorePoolsAfterResume()
 		}()
 	} else {
 		standDown()
@@ -3512,6 +3565,8 @@ func egressPickHandler(w http.ResponseWriter, r *http.Request) {
 		savePools(p)
 	}
 	poolOpMu.Unlock()
+	// 手动点线是明确指令，清掉追快挑战计数，避免旧计数把刚选的线又顶掉。
+	autoSettle.clear()
 
 	if err := setGroupProxies(p); err != nil {
 		writeJSON(w, map[string]interface{}{"ok": false, "msg": err.Error()})
@@ -3900,24 +3955,37 @@ func outerAlive() bool {
 	return isScript(readPid(pth("run/outer.pid")), "outer.sh")
 }
 
-// rulesPresent 只读判断透明代理规则是否还在：必须有 OUTPUT 挂链，且 AE_OUT 里真有条目。
-// 只看链存在不够——链被清空但没删时 iptables -S 仍能列出链名，实际流量已经全直连。
+// shCount 跑一条 shell 计数命令，失败按 0 处理。watchdog 每 15 秒查一次，
+// 不能因为一次 exec 失败就误判成"规则丢了"去重建。
+func shCount(cmd string) int {
+	out, err := exec.Command("/system/bin/sh", "-c", cmd).Output()
+	if err != nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(strings.TrimSpace(string(out)))
+	return n
+}
+
+// rulesPresent 只读判断"接管是否真的在位"。本版规则层只有三件事，缺任何一件都算丢：
+//  1. OUTPUT 上挂着 AE_OUT 入口；
+//  2. AE_OUT 链本身存在（本模块不再往里写条目，dns-filter 的 53 与外部模块的 1081 住在这里，
+//     所以不能再用"条目数 ≥8"判活——那条判据来自旧版自写 21 条规则的实现，早已过时，
+//     留着会让 watchdog 每 15 秒都判"缺失"并做一次无意义的重建）；
+//  3. 分应用接管开着时，白名单 uid 必须真有 `uidrange … lookup 2022` 路由，
+//     否则网卡起来了流量也进不了内核（mihomo 只写排除式规则，不会补这一半）。
 func rulesPresent() bool {
-	out, err := exec.Command("/system/bin/sh", "-c",
-		"iptables -t nat -S OUTPUT 2>/dev/null | grep -c -- '-j AE_OUT'").Output()
-	if err != nil {
+	if shCount("iptables -t nat -S OUTPUT 2>/dev/null | grep -c -- '-j AE_OUT'") == 0 {
 		return false
 	}
-	if n, _ := strconv.Atoi(strings.TrimSpace(string(out))); n == 0 {
+	if shCount("iptables -t nat -S AE_OUT 2>/dev/null | wc -l") == 0 {
 		return false
 	}
-	out2, err := exec.Command("/system/bin/sh", "-c",
-		"iptables -t nat -S AE_OUT 2>/dev/null | wc -l").Output()
-	if err != nil {
-		return false
+	if len(tunPkgsList()) > 0 {
+		if shCount("ip rule show 2>/dev/null | grep -F 'lookup 2022' | grep -c uidrange") == 0 {
+			return false
+		}
 	}
-	m, _ := strconv.Atoi(strings.TrimSpace(string(out2)))
-	return m >= 8 // 正常 21 条；这里只要求"不是空壳"
+	return true
 }
 
 // ruleWatchdog 第三层看护。前两层是 outer.sh → guard.sh 两条 shell 链，
@@ -4017,11 +4085,15 @@ func main() {
 	go ruleWatchdog()
 	go dnsLoop()
 	go connSweeper()
+	// 应用显示名要解每个 APK 的清单与资源表，几十个包加起来是秒级开销。
+	// 开机先在后台算一遍，等用户点进设置页时列表已经是现成的。
+	go warmAppLabels()
 	go func() {
 		// 开机立刻用磁盘池恢复，不跑全量矩阵，避免"开机重扫"的等待。
 		// 核心由 guard 先拉起，但可能仍在初始化；失败就重试，最多 3 次共 6 秒。
 		for i := 0; i < 3; i++ {
 			if n := applyPoolsFromDisk(); n > 0 {
+				ensureTunDeps()
 				return
 			}
 			time.Sleep(2 * time.Second)
@@ -4048,10 +4120,12 @@ func main() {
 	http.HandleFunc("/api/refull", nc(refullHandler))
 	http.HandleFunc("/api/apply", nc(applyHandler))
 	http.HandleFunc("/api/export", nc(exportHandler))
+	http.HandleFunc("/api/nodeexport", nc(nodeExportHandler))
 	http.HandleFunc("/api/import", nc(importHandler))
 	http.HandleFunc("/api/pooltest", nc(poolTestHandler))
 	http.HandleFunc("/api/conn", nc(connHandler))
 	http.HandleFunc("/api/cfg", nc(cfgHandler))
+	http.HandleFunc("/api/apps", nc(appsHandler))
 	http.HandleFunc("/api/sites", nc(sitesHandler))
 	http.HandleFunc("/api/cn", nc(cnHandler))
 	http.HandleFunc("/api/cnlist", nc(cnListHandler))
@@ -4066,19 +4140,47 @@ func main() {
 	}
 }
 
-// cfgHandler 运行开关：追快模式、主动测速、仅 Wi-Fi 采样。
-// 三个字段都用指针：空 body 或少了字段时不做任何改动，
+// cfgHandler 运行开关：追快模式、主动测速、仅 Wi-Fi 采样、自动流量。
+// 字段都用指针：空 body 或少了字段时不做任何改动，
 // 避免一次误请求把测速关掉、让判档退化成按延迟猜。
 func cfgHandler(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Fast     *bool `json:"fast"`
-		Bw       *bool `json:"bw"`
-		WifiOnly *bool `json:"wifi_only"`
+		Fast      *bool            `json:"fast"`
+		Bw        *bool            `json:"bw"`
+		WifiOnly  *bool            `json:"wifi_only"`
+		FlowOn    *bool            `json:"flow_on"`
+		FlowItems map[string]*bool `json:"flow_items"`
+		TunPkgs   *[]string        `json:"tun_pkgs"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil ||
-		(req.Fast == nil && req.Bw == nil && req.WifiOnly == nil) {
-		writeJSON(w, map[string]interface{}{"ok": false, "msg": "需要 fast / bw / wifi_only 字段"})
+		(req.Fast == nil && req.Bw == nil && req.WifiOnly == nil &&
+			req.FlowOn == nil && len(req.FlowItems) == 0 && req.TunPkgs == nil) {
+		writeJSON(w, map[string]interface{}{"ok": false, "msg": "需要 fast / bw / wifi_only / flow_on / flow_items / tun_pkgs 之一"})
 		return
+	}
+	// 先校验全部键再写：不能改了一半才发现键拼错，留下半保存状态。
+	for k, v := range req.FlowItems {
+		if v != nil && !flowKeyValid(k) {
+			writeJSON(w, map[string]interface{}{"ok": false, "msg": "不认识的流量项：" + k})
+			return
+		}
+	}
+	// 白名单整表提交：去重后再校验，重复项不该让整次请求失败。
+	if req.TunPkgs != nil {
+		seen := make(map[string]bool, len(*req.TunPkgs))
+		clean := make([]string, 0, len(*req.TunPkgs))
+		for _, p := range *req.TunPkgs {
+			if p == "" || seen[p] {
+				continue
+			}
+			if !pkgNameValid(p) {
+				writeJSON(w, map[string]interface{}{"ok": false, "msg": "非法包名：" + p})
+				return
+			}
+			seen[p] = true
+			clean = append(clean, p)
+		}
+		req.TunPkgs = &clean
 	}
 	if req.Fast != nil {
 		setFastMode(*req.Fast)
@@ -4089,12 +4191,31 @@ func cfgHandler(w http.ResponseWriter, r *http.Request) {
 	if req.WifiOnly != nil {
 		setBwWifiOnly(*req.WifiOnly)
 	}
-	logf("cfg: 追快=%v 采样=%v 仅WiFi=%v", fastMode(), bwEnabled(), bwWifiOnly())
+	if req.FlowOn != nil {
+		setFlowOn(*req.FlowOn)
+	}
+	for k, v := range req.FlowItems {
+		if v == nil {
+			continue
+		}
+		if err := setFlowItem(k, *v); err != nil {
+			writeJSON(w, map[string]interface{}{"ok": false, "msg": err.Error()})
+			return
+		}
+	}
+	if req.TunPkgs != nil {
+		setTunPkgs(*req.TunPkgs)
+		// 立刻重写 config.yaml 的 include-package 并热载：勾选/取消要当场生效。
+		go applyTunPkgs()
+	}
+	logf("cfg: 追快=%v 采样=%v 仅WiFi=%v 自动流量=%v", fastMode(), bwEnabled(), bwWifiOnly(), flowOn())
 	writeJSON(w, map[string]interface{}{
 		"ok":        true,
 		"fast":      fastMode(),
 		"bw":        bwEnabled(),
 		"wifi_only": bwWifiOnly(),
+		"flow":      settingsStat()["flow"],
+		"tun_pkgs":  tunPkgsList(),
 	})
 }
 
@@ -4153,10 +4274,10 @@ func sitesHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	var req map[string]bool
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req) == 0 {
-		writeJSON(w, map[string]interface{}{"ok": false, "msg": "需要 tg / gg / yt / gh 字段"})
+		writeJSON(w, map[string]interface{}{"ok": false, "msg": "需要 gg / tg / gh 字段（yt 跟随 gg）"})
 		return
 	}
-	// "all" 是总开关的快捷写法：一次定四站，省掉前端拼四个字段。
+	// "all" 是总开关的快捷写法：一次定三个用户开关，yt 由 gg 派生。
 	if v, ok := req["all"]; ok {
 		delete(req, "all")
 		for _, k := range siteOnKeys {
@@ -4173,6 +4294,6 @@ func sitesHandler(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]interface{}{"ok": false, "sites": m, "msg": "规则下发失败：" + e.Error()})
 		return
 	}
-	logf("sites: GG=%v TG=%v GH=%v", m["gg"], m["tg"], m["gh"])
+	logf("sites: GG=%v YT=%v TG=%v GH=%v", m["gg"], m["yt"], m["tg"], m["gh"])
 	writeJSON(w, map[string]interface{}{"ok": true, "sites": m})
 }

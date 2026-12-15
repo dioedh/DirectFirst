@@ -54,7 +54,9 @@ func dailyFullLoop() {
 	t := time.NewTicker(fullTick)
 	defer t.Stop()
 	for range t.C {
-		if disabledNow() || mxIsRunning() || fullBusyNow() {
+		// 总开关或"每日全量"逐项开关关掉时，连条件判断都不做：
+		// 每分钟醒一次只读一个布尔，但日志与窗口检查没必要再跑。
+		if disabledNow() || !flowItem("full") || mxIsRunning() || fullBusyNow() {
 			continue
 		}
 		now := time.Now()
@@ -77,7 +79,7 @@ func dailyFullLoop() {
 func dailyFullRun() {
 	defer fullBusy.Store(false)
 	t0 := time.Now()
-	if _, err := applyMatrixGuarded(); err != nil {
+	if _, err := applyMatrixGuarded(true); err != nil {
 		// 不记 LastFull：本轮失败或结果不可信，下一个窗口内会再试。
 		logf("daily-full: 放弃本轮：%v", err)
 		return

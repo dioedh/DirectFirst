@@ -4,24 +4,33 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#111214">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#111214">
+<meta name="color-scheme" content="dark">
 <title>智能节点</title>
 <style>
 :root{
+  color-scheme:dark;
   --bg:#111214; --card:#191b1f; --card2:#1e2126; --line:#26282d;
   --fg:#e8e9eb; --dim:#8b8d93; --dim2:#5f6268;
   --ok:#6fcf97; --warn:#e0b060; --bad:#e06c6c; --bar:#2f3238;
+  /* 强 ease-out：内置 ease-out 太弱，进出场看着发闷（骨架页面模板同款） */
+  --ease-out:cubic-bezier(0.23, 1, 0.32, 1);
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-html,body{margin:0;height:100%;background:var(--bg);color:var(--fg)}
+html{-webkit-text-size-adjust:100%;height:100%}
+html,body{margin:0;height:100dvh;background:var(--bg);color:var(--fg);
+  overscroll-behavior:none}
 body{font:14px/1.55 -apple-system,"HarmonyOS Sans",Roboto,"Noto Sans SC",sans-serif;
-  overflow:hidden;display:flex;flex-direction:column}
-header{flex:none;padding:12px 16px 8px;display:flex;align-items:center;justify-content:space-between}
-header h1{font-size:17px;font-weight:600;margin:0;letter-spacing:.5px}
+  font-variant-numeric:tabular-nums;overflow:hidden;display:flex;flex-direction:column;
+  touch-action:manipulation}
+header{flex:none;padding:calc(12px + env(safe-area-inset-top)) 16px 8px;display:flex;align-items:center;justify-content:space-between}
+header h1{font-size:17px;font-weight:600;margin:0;letter-spacing:-0.02em}
 .hst{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--dim)}
 .dot{width:7px;height:7px;border-radius:50%;background:var(--dim)}
 .dot.on{background:var(--ok);box-shadow:0 0 6px rgba(111,207,151,.6)}
 .dot.off{background:var(--bad)}
-main{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:2px 16px 18px}
+main{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;
+  overscroll-behavior:contain;padding:2px 16px 18px;width:100%;max-width:65ch;margin-inline:auto}
 section{display:none}
 section.active{display:block}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
@@ -29,6 +38,10 @@ section.active{display:block}
 .h{display:flex;justify-content:space-between;align-items:baseline;margin:16px 2px 8px}
 .h b{font-size:12px;color:var(--dim);font-weight:500}
 .h span{font-size:11px;color:var(--dim2);text-align:right}
+/* 分组标题是可点的折叠把手：同一套写法贯穿设置页，点标题就收起/展开整组 */
+.h.grp{cursor:pointer;-webkit-user-select:none;user-select:none;align-items:center}
+.h.grp:active{opacity:.65}
+.h .chev{font-style:normal;font-size:13px;color:var(--dim2);margin-left:7px}
 .name{font-size:16px;font-weight:600;word-break:break-all}
 .sub{font-size:12px;color:var(--dim);margin-top:3px}
 .kv{display:flex;gap:14px;flex-wrap:wrap;margin-top:10px}
@@ -40,8 +53,10 @@ section.active{display:block}
 .site.stale{color:#c8a24a;border-color:rgba(200,162,74,.45);border-style:dashed}
 .btns{display:flex;gap:10px}
 button{flex:1;appearance:none;border:1px solid var(--line);background:var(--card2);color:var(--fg);
-  font-size:14px;font-weight:600;padding:12px 0;border-radius:12px;font-family:inherit}
-button:active{background:#292c33}
+  font-size:14px;font-weight:600;padding:12px 0;border-radius:12px;font-family:inherit;
+  transition:transform 120ms var(--ease-out),background 120ms var(--ease-out);
+  touch-action:manipulation;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+button:active{transform:scale(0.97);background:#292c33}
 button[disabled]{opacity:.55}
 button.sm{flex:none;padding:7px 12px;font-size:12px;font-weight:500;border-radius:9px}
 button.danger{color:var(--bad);border-color:rgba(224,108,108,.35)}
@@ -52,7 +67,8 @@ button.danger{color:var(--bad);border-color:rgba(224,108,108,.35)}
 .err{color:var(--bad)} .okc{color:var(--ok)} .wnc{color:var(--warn)}
 .tbl{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden}
 .row{display:grid;grid-template-columns:24px 1fr 70px 66px;gap:8px;align-items:center;
-  padding:11px 12px;border-top:1px solid var(--line);cursor:pointer}
+  padding:11px 12px;border-top:1px solid var(--line);cursor:pointer;
+  touch-action:manipulation;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 .row:first-child{border-top:0}
 .row:active{background:#1d2025}
 .row .ix{font-size:11px;color:var(--dim);text-align:right}
@@ -74,20 +90,27 @@ button.danger{color:var(--bad);border-color:rgba(224,108,108,.35)}
 .sw:last-child{border-bottom:0}
 .sw .tt{font-size:14px}
 .sw .dd{font-size:11px;color:var(--dim);margin-top:2px}
-.tg{width:44px;height:25px;border-radius:13px;background:#2a2d33;position:relative;flex:none;transition:background .18s}
-.tg i{position:absolute;top:2px;left:2px;width:21px;height:21px;border-radius:50%;background:#8b8d93;transition:all .18s}
+.tg{width:44px;height:25px;border-radius:13px;background:#2a2d33;position:relative;flex:none;
+  transition:background 180ms var(--ease-out);touch-action:manipulation;
+  -webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.tg:active{transform:scale(0.96)}
+.tg i{position:absolute;top:2px;left:2px;width:21px;height:21px;border-radius:50%;background:#8b8d93;
+  transition:transform 180ms var(--ease-out),background 180ms ease}
 .tg.on{background:rgba(111,207,151,.28)}
-.tg.on i{left:21px;background:var(--ok)}
+.tg.on i{transform:translateX(21px);background:var(--ok)}
 input{width:100%;background:#14161a;border:1px solid var(--line);color:var(--fg);
-  border-radius:10px;padding:11px 12px;font-size:13px;font-family:inherit;outline:none}
+  border-radius:10px;padding:11px 12px;font-size:16px;font-family:inherit;outline:none}
 input:focus{border-color:#3a3d45}
 textarea{width:100%;background:#14161a;border:1px solid var(--line);color:var(--fg);border-radius:10px;
-  padding:11px 12px;font-size:13px;font-family:inherit;outline:none;resize:vertical;min-height:84px}
+  padding:11px 12px;font-size:16px;font-family:inherit;outline:none;resize:vertical;min-height:84px}
 textarea:focus{border-color:#3a3d45}
 .tip{font-size:11px;color:var(--dim);line-height:1.7;margin-top:8px}
 .tip b{color:var(--fg);font-weight:600}
 .seg{width:88px;flex:none;display:flex;flex-direction:column;gap:8px}
-.opt{background:#14161a;border:1px solid var(--line);border-radius:10px;padding:9px 6px;text-align:center}
+.opt{background:#14161a;border:1px solid var(--line);border-radius:10px;padding:9px 6px;text-align:center;
+  transition:transform 120ms var(--ease-out),border-color 120ms var(--ease-out);
+  touch-action:manipulation;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.opt:active{transform:scale(0.97)}
 .opt b{display:block;font-size:13px;font-weight:600;color:var(--fg)}
 .opt span{font-size:10px;color:var(--dim2);display:block;margin-top:2px}
 .opt.on{border-color:rgba(111,207,151,.55);background:rgba(111,207,151,.10)}
@@ -109,9 +132,21 @@ textarea:focus{border-color:#3a3d45}
 .logline:last-child{border-bottom:0}
 nav{flex:none;display:flex;border-top:1px solid var(--line);background:#14161a;
   padding-bottom:calc(env(safe-area-inset-bottom) + 6px)}
-nav a{flex:1;text-align:center;padding:8px 0 6px;font-size:11px;color:var(--dim2);text-decoration:none}
+nav a{flex:1;text-align:center;padding:8px 0 6px;font-size:11px;color:var(--dim2);text-decoration:none;
+  transition:opacity 120ms ease;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+nav a:active{opacity:.6}
 nav a.active{color:var(--fg)}
 nav a b{display:block;font-size:16px;line-height:18px;font-weight:400;margin-bottom:1px}
+@media (hover:hover) and (pointer:fine){
+  button:hover{border-color:#3a3d45}
+  .row:hover{background:#1d2025}
+  .opt:hover{border-color:#3a3d45}
+}
+@media (prefers-reduced-motion:reduce){
+  button,.tg,.tg i,nav a,.opt{transition-property:background-color,opacity;transition-duration:150ms}
+  button:active,.tg:active,.opt:active{transform:none}
+  .bar i{animation:none;width:100%}
+}
 </style>
 </head>
 <body>
@@ -169,6 +204,12 @@ nav a b{display:block;font-size:16px;line-height:18px;font-weight:400;margin-bot
     </div>
   </div>
   <div class="note" id="poolNote"></div>
+
+  <div class="h"><b>导出节点</b><span>池内最快 5 条，Clash 兼容 YAML</span></div>
+  <div class="card tight">
+    <button id="btnNodeOut" style="width:100%">导出节点 YAML</button>
+    <div class="tip">导出时拉起系统「保存到」，目录自己选。当前在用的节点排第一，其余按池内排名；不足 5 条就按实际条数给。</div>
+  </div>
 
   <div class="h"><b>首选线路</b><span>点线路即切换出口</span></div>
   <div class="tbl" id="tblFirst"><div class="empty">读取中…</div></div>
@@ -275,34 +316,58 @@ nav a b{display:block;font-size:16px;line-height:18px;font-weight:400;margin-bot
     </div>
   </div>
 
-  <div class="h"><b>分站代理</b><span id="siteSum">3/3 开启</span></div>
-  <div class="card">
-    <div class="sw" id="swSitesHead" style="cursor:pointer">
-      <div><div class="tt">分站代理开关</div><div class="dd">关掉的站整族改直连，交给专用加速模块</div></div>
-      <div class="dd" id="siteChev">展开 ›</div>
+  <div class="h grp" id="hFlow"><b>自动流量</b><span><span id="flowSum">5/5 开启</span><i class="chev" id="flowChev">›</i></span></div>
+  <div class="card" id="gFlow" style="display:none">
+    <div class="sw">
+      <div><div class="tt">自动动作总开关</div><div class="dd">关掉后下面五项全部停跑；首页的手动测速、重拉不受影响</div></div>
+      <div class="tg" id="tgFlow"><i></i></div>
     </div>
-    <div id="sitePanel" style="display:none">
-      <div class="sw"><div><div class="tt">全部站点</div><div class="dd">一键开 / 一键关</div></div><div class="tg" id="tgSitesAll"><i></i></div></div>
-      <div class="sw"><div><div class="tt">Google（含 YouTube）</div><div class="dd">google.com · googleapis · gstatic · youtube.com · googlevideo</div></div><div class="tg" id="tgSite_gg"><i></i></div></div>
-      <div class="sw"><div><div class="tt">Telegram</div><div class="dd">telegram.org · t.me · telesco.pe</div></div><div class="tg" id="tgSite_tg"><i></i></div></div>
-      <div class="sw"><div><div class="tt">GitHub</div><div class="dd">github.com · ghcr.io · 镜像 IP 段</div></div><div class="tg" id="tgSite_gh"><i></i></div></div>
+    <div id="flowPanel">
+      <div class="sw"><div><div class="tt">每日静默全量</div><div class="dd">凌晨 2–5 点，同时满足 WiFi、熄屏、满 24 小时才跑一次全量测速</div></div><div class="tg" id="tgFlow_full"><i></i></div></div>
+      <div class="sw"><div><div class="tt">池内补测</div><div class="dd">每 12 分钟补一轮，最多 24 条：只补没结论的和最后能通的线</div></div><div class="tg" id="tgFlow_stale"><i></i></div></div>
+      <div class="sw"><div><div class="tt">直连面探测</div><div class="dd">对活跃域名真发 TCP/TLS：平时 30 秒一轮，有失败时缩到 5 秒</div></div><div class="tg" id="tgFlow_gate"><i></i></div></div>
+      <div class="sw"><div><div class="tt">吞吐被动采样</div><div class="dd">只读系统连接表算速率，不额外多发一个包</div></div><div class="tg" id="tgFlow_sample"><i></i></div></div>
+      <div class="sw"><div><div class="tt">卡死连接扫描</div><div class="dd">每秒扫一次本地连接表，卡住超过 2.5 秒的连接直接切断</div></div><div class="tg" id="tgFlow_stuck"><i></i></div></div>
+      <div class="tip">总开关关掉时，这五项开关保持原样记住，不会被改成关；重开总开关后按原值恢复。逐项关掉只停对应动作，互不影响。</div>
     </div>
-    <div class="tip">YouTube 与 Google 同源，合并为一个开关（gg 同时管两块规则与解析）。关闭某站后：该站域名、关联 IP 段、DNS 解析全部直连，不再占用代理池；探测与排序用同一组站——测几站就排几站。三个全关时池仍保留（其余未覆盖的流量还要走它）。</div>
   </div>
 
-  <div class="card">
+  <div class="h grp" id="hSites"><b>分站代理</b><span><span id="siteSum">3/3 开启</span><i class="chev" id="siteChev">›</i></span></div>
+  <div class="card" id="gSites" style="display:none">
+    <div id="sitePanel">
+      <div class="sw"><div><div class="tt">全部站点</div><div class="dd">三个站一起开或一起关，只用作快捷方式</div></div><div class="tg" id="tgSitesAll"><i></i></div></div>
+      <div class="sw"><div><div class="tt">Google（含 YouTube）</div><div class="dd">google.com · googleapis · gstatic · youtube.com · googlevideo 走代理池</div></div><div class="tg" id="tgSite_gg"><i></i></div></div>
+      <div class="sw"><div><div class="tt">Telegram</div><div class="dd">telegram.org · t.me · telesco.pe 走代理池</div></div><div class="tg" id="tgSite_tg"><i></i></div></div>
+      <div class="sw"><div><div class="tt">GitHub</div><div class="dd">github.com · ghcr.io · 镜像 IP 段走代理池</div></div><div class="tg" id="tgSite_gh"><i></i></div></div>
+    </div>
+    <div class="tip">YouTube 与 Google 同源，合并成一个开关。关掉某站 = 该站域名、关联 IP 段、DNS 解析全部直连，不再占用代理池，交给别的加速模块处理；探测与排序用同一组站，测几站就排几站。三个全关时池仍保留——没被这四站覆盖的流量还要走它。</div>
+  </div>
+
+  <div class="h grp" id="hApps"><b>分应用接管</b><span><span id="appSum">未接管</span><i class="chev" id="appChev">›</i></span></div>
+  <div class="card" id="gApps" style="display:none">
+    <div id="appPanel">
+      <div class="tip" id="appTip">白名单为空时内核 tun 关闭，整机都不经过代理（这是默认态）。勾选后立即重写 config.yaml 的 include-package 并热载内核，不需要重启。</div>
+      <div class="sw"><div><div class="tt">筛选</div><div class="dd">按应用名或包名关键字过滤</div></div><input id="appFind" placeholder="应用名 / 包名" style="flex:none;width:46%;padding:8px 10px;border-radius:10px;border:1px solid var(--line,#2a2a2a);background:transparent;color:inherit"></div>
+      <div id="appList" style="max-height:280px;overflow:auto"></div>
+      <div class="btns"><button id="btnAppSave" class="sm">保存白名单</button></div>
+    </div>
+  </div>
+
+  <div class="h grp" id="hPolicy"><b>换线与采样</b><span><span>3 项</span><i class="chev" id="policyChev">⌄</i></span></div>
+  <div class="card" id="gPolicy">
     <div class="sw">
-      <div><div class="tt">追快模式</div><div class="dd">有更快的线就尽快切</div></div>
+      <div><div class="tt">追快模式</div><div class="dd">开着：名次一变就跟随，谁快用谁；关着：当前线还能用就不动，除非新线覆盖更多站或吞吐高出 50% 持续 1 分钟（默认关，稳定优先）</div></div>
       <div class="tg" id="tgFast"><i></i></div>
     </div>
     <div class="sw">
-      <div><div class="tt">吞吐采样</div><div class="dd">用量换准确排序</div></div>
+      <div><div class="tt">主动测速</div><div class="dd">开着：用真实测速判档；关掉只剩被动观测，排序只能沿用已有样本（默认开）</div></div>
       <div class="tg" id="tgBw"><i></i></div>
     </div>
     <div class="sw">
-      <div><div class="tt">仅 Wi-Fi 采样</div><div class="dd">移动网络下不跑大流量测速</div></div>
+      <div><div class="tt">仅 Wi-Fi 采样</div><div class="dd">非 Wi-Fi 一律不跑主动测速；移动网每天只留两批“换血”额度给池外新节点（默认开）</div></div>
       <div class="tg" id="tgWifi"><i></i></div>
     </div>
+    <div class="tip">三者关系：<b>主动测速</b>决定要不要花流量换准确排序，<b>仅 Wi-Fi 采样</b>再限制它在哪种网络下发生，<b>追快模式</b>决定排序结果要不要立刻生效。三项互相独立，改完点下面的「保存运行设置」。手动测速和点线路切出口不受追快模式限制，点了就按最新结果立即生效。</div>
   </div>
 
   <div class="btns">
@@ -359,9 +424,12 @@ nav a b{display:block;font-size:16px;line-height:18px;font-weight:400;margin-bot
 
 <script>
 var S=null, tab="home", busy=false;
-// 顺序必须与后端 poolStations（TG/GG/YT/GH）逐位对齐：
-// 页面按这个数组逐列取数，错一位就会出现"字母 TG 配的却是 YT 的数"。
+// SITES 是用户可操作的三个开关；RANK_SITES 是健康/池展示的四列。
+// YouTube 跟随 gg 开关，但必须独立显示、独立计分，否则“GG 通、YT 断”会被画成满格。
 var SITES=["gg","tg","gh"], SITE_LABEL={gg:"GG",tg:"TG",gh:"GH"};
+var RANK_SITES=["gg","yt","tg","gh"], RANK_LABEL={gg:"GG",yt:"YT",tg:"TG",gh:"GH"};
+// 自动流量五项：顺序与设置页子开关、后端 flowKeys 逐位一致。
+var FLOW_KEYS=["full","stale","gate","stuck","sample"];
 
 function el(id){
   var e=document.getElementById(id);
@@ -389,8 +457,8 @@ function poolOf(st){
 }
 function sitesOf(id,st){
   var out={};
-  for(var i=0;i<SITES.length;i++){
-    var k=SITES[i];
+  for(var i=0;i<RANK_SITES.length;i++){
+    var k=RANK_SITES[i];
     out[k]=((st.site_ok&&st.site_ok[k])||[]).indexOf(id)>=0;
   }
   return out;
@@ -398,8 +466,8 @@ function sitesOf(id,st){
 // 每站最近样本是否仍在保鲜期内：false 表示"上次测通了但已过期"，灯显示为未测而不是断。
 function sitesFresh(st){
   var fr={};
-  for(var i=0;i<SITES.length;i++){
-    var k=SITES[i];
+  for(var i=0;i<RANK_SITES.length;i++){
+    var k=RANK_SITES[i];
     fr[k]=!!(st&&st.site_meta&&st.site_meta[k]&&st.site_meta[k].fresh);
   }
   return fr;
@@ -454,15 +522,15 @@ function renderHome(st){
     : "当前出口";
 
   var sg=sitesOf(cur,st), fr=sitesFresh(st), n=0, html="";
-  for(var i=0;i<SITES.length;i++){
-    var k=SITES[i], cls="", txt=" 断";
+  for(var i=0;i<RANK_SITES.length;i++){
+    var k=RANK_SITES[i], cls="", txt=" 断";
     if(sg[k]){ if(fr[k]){ n++; cls="pass"; txt=" 通"; } else { cls="stale"; txt=" 未测"; } }
-    html+='<span class="site '+cls+'">'+SITE_LABEL[k]+txt+'</span>';
+    html+='<span class="site '+cls+'">'+RANK_LABEL[k]+txt+'</span>';
   }
   el("curSites").innerHTML=html;
   // 顶部只显示当前出口覆盖了几站与吞吐，不显示任何延迟数值。
   var curSp=speedOf(st.current||"",st);
-  el("curReach").textContent=n+"/"+SITES.length+(curSp&&curSp.bps>0?(" · "+fmtBand(curSp.bps)):"");
+  el("curReach").textContent=n+"/"+RANK_SITES.length+(curSp&&curSp.bps>0?(" · "+fmtBand(curSp.bps)):"");
   el("curGroup").textContent=(st.route&&st.route.group)||"AUTO";
   var age=st.route&&st.route.sw_age;
   el("curAge").textContent=(typeof age==="number")?(age<60?(Math.round(age)+"s"):(Math.round(age/60)+"m")):"—";
@@ -497,16 +565,16 @@ function renderHome(st){
 function rowHtml(id,ix,st,cur){
   var sg=sitesOf(id,st), fr=sitesFresh(st), sp=speedOf(id,st);
   var cov=0, letters="";
-  for(var i=0;i<SITES.length;i++){
-    var k=SITES[i], cls="";
+  for(var i=0;i<RANK_SITES.length;i++){
+    var k=RANK_SITES[i], cls="";
     if(sg[k]){ if(fr[k]){ cov++; cls="p"; } else { cls="st"; } }
-    letters+='<span class="'+cls+'">'+SITE_LABEL[k]+'</span>';
+    letters+='<span class="'+cls+'">'+RANK_LABEL[k]+'</span>';
   }
   var bps=(sp&&sp.bps>0)?sp.bps:0;
   return '<div class="row'+(id===cur?" cur":"")+'" data-node="'+esc(id)+'">'+
     '<div class="ix">'+ix+'</div>'+
     '<div class="nm">'+esc(id)+'</div>'+
-    '<div class="sg">'+letters+'<i>'+cov+'/'+SITES.length+'</i></div>'+
+    '<div class="sg">'+letters+'<i>'+cov+'/'+RANK_SITES.length+'</i></div>'+
     '<div class="dl"><b>'+(bps>0?fmtBand(bps):"—")+'</b><br><span class="wnc">'+(bps>0?"平均":"无样本")+'</span></div>'+
   '</div>';
 }
@@ -515,7 +583,7 @@ function fmtBand(bps){
   return Math.round(bps/1024)+"K/s";
 }
 function renderPool(st){
-  var hdSites=SITES.map(function(k){ return SITE_LABEL[k]; }).join(" ");
+  var hdSites=RANK_SITES.map(function(k){ return RANK_LABEL[k]; }).join(" ");
   var HD='<div class="row hd"><div class="ix">#</div><div class="nm">节点</div><div class="sg">'+hdSites+'</div><div class="dl">平均吞吐</div></div>';
   var pool=poolOf(st), cur=st.current||"";
   el("poolCap").textContent=st.pools?(st.pools.first+" + "+(st.pools.alt||0)):"—";
@@ -627,6 +695,19 @@ function renderCfg(st){
   setTg("tgFast",!!(st.cfg&&st.cfg.fast));
   setTg("tgBw",!!(st.cfg&&st.cfg.bw));
   setTg("tgWifi",!!(st.cfg&&st.cfg.wifi_only));
+
+  // 自动流量：总开关 + 五项原始值。总开关关掉时子项仍按原值画，
+  // 只把面板降透明度并禁止点击——否则关一次再开，子项会被误读成关。
+  var fl=(st.cfg&&st.cfg.flow)||{on:true,items:{}};
+  var flOn=fl.on!==false, fi=fl.items||{}, flN=0;
+  setTg("tgFlow", flOn);
+  FLOW_KEYS.forEach(function(k){
+    var v=fi[k]!==false;
+    if(v) flN++;
+    setTg("tgFlow_"+k, v);
+  });
+  el("flowSum").textContent=flOn?(flN+"/"+FLOW_KEYS.length+" 开启"):"总开关已关";
+  el("flowPanel").style.opacity=flOn?"1":"0.45";
 
   // 分站开关：缺键一律按"开"画（与后端缺键按开启的口径一致），
   // 否则老配置在页面上会显示成关，用户一按就得到相反的结果。
@@ -856,6 +937,32 @@ el("btnExp").onclick=function(){
     .then(function(txt){ el("taImp").value=txt; subMsg("清单已生成，可复制或再导入"); })
     .catch(function(){ subMsg("导出失败",true); });
 };
+// 导出池内最快的 5 条线。壳里带 AEShell.saveAs 时走系统「保存到」，用户自己选目录；
+// 没有桥（浏览器 / 旧版壳）才退回服务端落默认目录，保证按钮永远有结果。
+el("btnNodeOut").onclick=function(){
+  var b=el("btnNodeOut");
+  if(b.disabled) return;
+  b.disabled=true;
+  fetch("/api/nodeexport?n=5",{cache:"no-store"}).then(function(r){ return r.json(); })
+    .then(function(res){
+      if(!res||!res.ok){ b.disabled=false; subMsg((res&&res.msg)||"导出失败",true); return; }
+      if(window.AEShell&&typeof AEShell.saveAs==="function"){
+        try{ AEShell.saveAs(res.name,res.text); subMsg("已拉起系统「保存到」，选目录即可（"+res.n+" 条）"); }
+        catch(e){ subMsg("拉起保存框失败",true); }
+        b.disabled=false;
+        return;
+      }
+      fetch("/api/nodeexport?save=1&n=5",{cache:"no-store"}).then(function(r){ return r.json(); })
+        .then(function(sv){
+          b.disabled=false;
+          if(!sv||!sv.ok){ subMsg((sv&&sv.msg)||"导出失败",true); return; }
+          subMsg("已导出 "+sv.n+" 条 → "+sv.path);
+        },function(){ b.disabled=false; subMsg("导出失败",true); });
+    },function(){ b.disabled=false; subMsg("导出失败",true); });
+};
+window.aeshellOnSaved=function(ok,where){
+  subMsg(ok?("已保存："+(where||"所选位置")):"已取消保存",!ok);
+};
 el("btnImp").onclick=function(){
   var txt=el("taImp").value.trim();
   if(!txt){ subMsg("先粘贴清单文本",true); return; }
@@ -917,21 +1024,57 @@ el("tgFast").onclick=function(){ saveCfg({fast:!(S&&S.cfg&&S.cfg.fast)}); };
 el("tgBw").onclick=function(){ saveCfg({bw:!(S&&S.cfg&&S.cfg.bw)}); };
 el("tgWifi").onclick=function(){ saveCfg({wifi_only:!(S&&S.cfg&&S.cfg.wifi_only)}); };
 el("btnCfgSave").onclick=function(){ saveCfg({}); };
+
+// ===== 自动流量开关 =====
+// 走 /api/cfg，与 fast/bw/wifi_only 同一个入口；后端只改传进来的键，
+// 不会因为一次点击把其它开关重置。
+el("tgFlow").onclick=function(ev){
+  ev.stopPropagation();
+  var cur=(S&&S.cfg&&S.cfg.flow)?S.cfg.flow.on!==false:true;
+  postJSON("/api/cfg",{flow_on:!cur}).then(function(){ cfgMsg(cur?"自动流量已关":"自动流量已开"); refresh(); })
+    .catch(function(){ cfgMsg("保存失败",true); });
+};
+FLOW_KEYS.forEach(function(k){
+  var e=document.getElementById("tgFlow_"+k);
+  if(!e||!e.addEventListener) return;
+  e.addEventListener("click",function(ev){
+    ev.stopPropagation();
+    var fl=(S&&S.cfg&&S.cfg.flow)||{};
+    if(fl.on===false){ cfgMsg("总开关关着，先打开总开关",true); return; }
+    var fi=fl.items||{}, p={flow_items:{}};
+    p.flow_items[k]=fi[k]===false; // 当前关着就变开，开着就变关
+    postJSON("/api/cfg",p).then(function(){ cfgMsg("已保存"); refresh(); })
+      .catch(function(){ cfgMsg("保存失败",true); });
+  });
+});
 el("btnApply").onclick=function(){
   postJSON("/api/apply",{}).then(function(){ cfgMsg("已应用配置"); })
     .catch(function(){ cfgMsg("应用失败",true); });
 };
 
-// ===== 分站代理开关 =====
-// 面板默认收起，点标题行展开；开关本身改的是"这一站走不走代理池"，
-// 不碰探测口径——关掉的站照旧被测，池表排序只按开启的站算权重。
-var siteOpen=false;
-function sitePanel(open){
-  siteOpen=open;
-  el("sitePanel").style.display=open?"block":"none";
-  el("siteChev").textContent=open?"收起 ›":"展开 ›";
+// ===== 分组折叠 =====
+// 整页统一一种形态：类别标题行 + 下面一张卡片。点标题收起/展开整组，箭头跟着翻。
+// 默认态写在 HTML 的 display 上：自动流量、分站代理、分应用接管收起，换线与采样展开。
+function grpSet(id,open){
+  var card=document.getElementById("g"+id);
+  if(!card)return;
+  card.style.display=open?"block":"none";
+  var chev=document.querySelector("#h"+id+" .chev");
+  if(chev) chev.textContent=open?"⌄":"›";
 }
-el("swSitesHead").onclick=function(){ sitePanel(!siteOpen); };
+function grpBind(id,onOpen){
+  var head=document.getElementById("h"+id);
+  if(!head)return;
+  head.onclick=function(){
+    var open=document.getElementById("g"+id).style.display==="none";
+    grpSet(id,open);
+    if(open&&onOpen)onOpen();
+  };
+}
+grpBind("Flow");
+grpBind("Sites");
+grpBind("Apps",loadApps);
+grpBind("Policy");
 function saveSites(patch){
   postJSON("/api/sites",patch).then(function(res){
     if(res&&res.ok){ cfgMsg("分站开关已生效"); refresh(); }
@@ -955,6 +1098,54 @@ el("tgSitesAll").onclick=function(ev){
   var all=SITES.every(function(k){ return so[k]!==false; });
   saveSites({all:!all});
 };
+
+// ===== 分应用接管 =====
+// 白名单为空 = 内核不接管任何流量；勾选后整表提交，后端重写 tun.include-package 并热载。
+// 列表来自 pm list packages -3，每项带包名与应用显示名：显示名给人认，包名是唯一键。
+var APP_ALL=[], APP_ON={};
+function appOnCount(){
+  var n=0; for(var k in APP_ON){ if(APP_ON[k]) n++; } return n;
+}
+function renderApps(){
+  var box=el("appList"), q=(el("appFind").value||"").trim().toLowerCase();
+  var list=APP_ALL.filter(function(a){
+    return !q||a.label.toLowerCase().indexOf(q)>=0||a.pkg.toLowerCase().indexOf(q)>=0;
+  });
+  var n=appOnCount();
+  el("appSum").textContent=n?("已接管 "+n+" 个"):"未接管（全机直连）";
+  el("appTip").textContent=n
+    ? ("当前接管 "+n+" 个应用，没勾的应用不经过内核。")
+    : "白名单为空时内核 tun 关闭，整机都不经过代理（这是默认态）。勾选后立即重写 config.yaml 的 include-package 并热载内核，不需要重启。";
+  box.innerHTML="";
+  if(!list.length){ box.innerHTML='<div class="tip">没有匹配的应用</div>'; return; }
+  list.slice(0,300).forEach(function(a){
+    var row=document.createElement("div"); row.className="sw"; row.style.cursor="pointer";
+    var named=a.label&&a.label!==a.pkg;
+    row.innerHTML='<div><div class="tt" style="font-size:13px;word-break:break-all">'+esc(named?a.label:a.pkg)+'</div>'
+      +(named?'<div class="dd" style="word-break:break-all">'+esc(a.pkg)+'</div>':'')
+      +'</div><div class="tg'+(APP_ON[a.pkg]?" on":"")+'"><i></i></div>';
+    row.onclick=function(){ APP_ON[a.pkg]=!APP_ON[a.pkg]; renderApps(); };
+    box.appendChild(row);
+  });
+}
+function loadApps(){
+  el("appSum").textContent="读取中…";
+  fetch("/api/apps").then(function(r){ return r.json(); }).then(function(j){
+    if(!j||!j.ok){ el("appSum").textContent="列表读取失败"; return; }
+    APP_ALL=(j.apps||[]).map(function(a){ return {pkg:a.pkg,label:a.label||a.pkg}; });
+    APP_ON={}; (j.on||[]).forEach(function(p){ APP_ON[p]=true; });
+    renderApps();
+  }).catch(function(){ el("appSum").textContent="列表读取失败"; });
+}
+el("appFind").oninput=function(){ renderApps(); };
+el("btnAppSave").onclick=function(){
+  var on=[]; for(var k in APP_ON){ if(APP_ON[k]) on.push(k); }
+  postJSON("/api/cfg",{tun_pkgs:on}).then(function(res){
+    if(res&&res.ok){ cfgMsg(on.length?("已接管 "+on.length+" 个应用，内核热载中"):"白名单已清空，内核不再接管"); refresh(); }
+    else cfgMsg((res&&res.msg)||"保存失败",true);
+  }).catch(function(){ cfgMsg("保存失败",true); });
+};
+loadApps();
 
 el("btnPool").onclick=runFull;
 el("btnFull").onclick=runRefull;

@@ -23,10 +23,13 @@ func TestMinimalConfigIsSafe(t *testing.T) {
 		t.Fatalf("最小配置无法解析：%v", err)
 	}
 
-	// 端口必须与劫持/判活口径一致：guard 用 7892 判内核是否在岗，
-	// AE_OUT 也把 tcp 全量 REDIRECT 到 7892。写成别的端口等于内核起来了但没人用。
-	if p, _ := cfg["redir-port"].(int); p != 7892 {
-		t.Fatalf("redir-port 必须为 7892，实际 %v", cfg["redir-port"])
+	// 最小配置是三级兜底的最后一档：只要它有网就行，不接管任何流量。
+	// redir-port 与 tun 都不该出现——出现即说明这一档也开始接管了。
+	if _, ok := cfg["redir-port"]; ok {
+		t.Fatalf("最小配置不应有 redir-port")
+	}
+	if _, ok := cfg["tun"]; ok {
+		t.Fatalf("最小配置不应有 tun 段")
 	}
 	if p, _ := cfg["mixed-port"].(int); p != 7890 {
 		t.Fatalf("mixed-port 必须为 7890，实际 %v", cfg["mixed-port"])
@@ -105,8 +108,8 @@ func TestShippedMinConfigMatchesCode(t *testing.T) {
 	if err := yaml.Unmarshal(b, &cfg); err != nil {
 		t.Fatalf("随包 config.min.yaml 无法解析：%v", err)
 	}
-	if p, _ := cfg["redir-port"].(int); p != 7892 {
-		t.Fatalf("随包最小配置 redir-port 必须 7892，实际 %v", cfg["redir-port"])
+	if _, ok := cfg["redir-port"]; ok {
+		t.Fatalf("随包最小配置不应有 redir-port（TUN 模式已删该口）")
 	}
 	if p, _ := cfg["mixed-port"].(int); p != 7890 {
 		t.Fatalf("随包最小配置 mixed-port 必须 7890，实际 %v", cfg["mixed-port"])

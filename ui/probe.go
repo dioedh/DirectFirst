@@ -461,10 +461,14 @@ func applyPoolsFromDisk() int {
 	defer poolOpMu.Unlock()
 	speedLoad()
 	p := loadPools()
-	if p.sanitize(validNodes()) {
+	// 先按磁盘原样恢复 UDP 组，再用当前配置校验成员：
+	// assignPoolsBoot 的 updateUDP=false 是“保留”语义，sanitize 是“剔除已不存在节点”。
+	// 旧顺序把 sanitize 放在保留之前，配置/能力表尚未就绪时会把 UDP 组先洗成 null，
+	// 后面的保留逻辑就没有东西可保——热重启后 udp_total=0 的现场就是这样来的。
+	if assignPoolsBoot(&p, listNodes(), speedSnapshot()) {
 		savePools(p)
 	}
-	if assignPools(&p, listNodes(), speedSnapshot()) {
+	if p.sanitize(validNodes()) {
 		savePools(p)
 	}
 	mu.Lock()
@@ -482,8 +486,8 @@ func applyPoolsFromDisk() int {
 	return 0
 }
 
-// applyMatrix 全量测速：预筛 → 实测 → 可信度校验 → 重排 → 落盘 → 下发。
-func applyMatrix() (map[string]int, error) { return applyMatrixGuarded() }
+// applyMatrix 手动全量测速：重排 → 落盘 → 下发，不受追快开关限制。
+func applyMatrix() (map[string]int, error) { return applyMatrixGuarded(false) }
 
 var (
 	errMatrixUnsound = fmt.Errorf("本轮结果不可信，已丢弃")
@@ -500,16 +504,18 @@ func mxActive() bool {
 }
 
 // applyMatrixGuarded 先抢占闸门，避免两轮全量并发对着同一个池子重排。
-func applyMatrixGuarded() (map[string]int, error) {
+// auto=true 表示无人值守的每日静默全量，重排后要过追快收敛；
+// auto=false 是用户手动触发，按最新结果立即下发。
+func applyMatrixGuarded(auto bool) (map[string]int, error) {
 	if !matrixBusy.CompareAndSwap(false, true) {
 		return nil, errMatrixBusy
 	}
 	defer matrixBusy.Store(false)
-	return applyMatrixCore()
+	return applyMatrixCore(auto)
 }
 
 // applyMatrixCore 全量测速本体。调用方必须先拿到 matrixBusy。
-func applyMatrixCore() (map[string]int, error) {
+func applyMatrixCore(auto bool) (map[string]int, error) {
 	names := listNodes()
 	if len(names) == 0 {
 		return nil, fmt.Errorf("没有节点")
@@ -533,21 +539,35 @@ func applyMatrixCore() (map[string]int, error) {
 	poolOpMu.Lock()
 	p := loadPools()
 	p.sanitize(validNodes())
-	assignPools(&p, names, snap)
-	savePools(p)
+	cand := p
+	assignPools(&cand, names, snap)
+	out, changed := cand, true
+	if auto {
+		// 每日静默全量属于自动路径：追快关着时不因为一轮测速就把在用的线换掉。
+		out, changed = settlePools(p, cand, fastMode(), &autoSettle)
+	} else {
+		autoSettle.clear()
+	}
+	if changed {
+		savePools(out)
+	}
 	poolOpMu.Unlock()
 
-	mu.Lock()
-	err := setGroupProxies(p)
-	mu.Unlock()
-	if err != nil {
-		mxNote("下发出口组失败：%v", err)
-		return nil, err
+	if !changed {
+		mxNote("追快关闭：当前首选仍有效，本轮测速只更新样本，不换线")
+	} else {
+		mu.Lock()
+		err := setGroupProxies(out)
+		mu.Unlock()
+		if err != nil {
+			mxNote("下发出口组失败：%v", err)
+			return nil, err
+		}
+		mxNote("池表重排完成：%d 条入池，首段 %d 条", len(out.Rank), len(poolFirst(&out)))
 	}
-	mxNote("池表重排完成：%d 条入池，首段 %d 条", len(p.Rank), len(poolFirst(&p)))
 	return map[string]int{
-		"total":       len(p.Rank),
-		"first":       len(poolFirst(&p)),
+		"total":       len(out.Rank),
+		"first":       len(poolFirst(&out)),
 		"probable":    len(pass),
 		"screen_drop": dropped,
 	}, nil
@@ -653,9 +673,35 @@ func staleCandidates(snap speedSnap) []string {
 	return pick
 }
 
+// speedPersistStale 补测结果落盘。三轮测速里只有这条路径以前漏了写盘：
+// 内存里换了新结论、磁盘上还是旧样本，重启就全丢，池表会回落十几小时前的
+// 记录。整轮候选都不可达按上游抖动处理——不写盘、不重排，池表保持原状，
+// 否则一次断网就把整池结论改写成全灭。
+func speedPersistStale(cand []string) bool {
+	snap := speedSnapshot()
+	ok := 0
+	for _, n := range cand {
+		if statOf(snap, n).Reach > 0 {
+			ok++
+		}
+	}
+	if ok == 0 {
+		logf("stale refresh: 本轮 %d 条全灭，结论丢弃", len(cand))
+		return false
+	}
+	speedSaveSnap(snap)
+	logf("stale refresh: 落盘 %d 条样本，%d 条可达", len(cand), ok)
+	return true
+}
+
 // maybeRefreshStale 由健康循环每 10 秒调用；只在新鲜结论撑不住时动手。
 func maybeRefreshStale() {
 	if disabledNow() {
+		return
+	}
+	// 关闭态与"池内补测"开关同等处理：不铺全量、只补已知活的这条
+	// 也会打真实流量，用户关掉就必须一次都不跑，不能只在日志里安静。
+	if !flowItem("stale") {
 		return
 	}
 	if fullBusyNow() {
@@ -696,7 +742,10 @@ func maybeRefreshStale() {
 			staleMu.Unlock()
 		}()
 		measureMany(cand, bwSiteWindow, nil)
-		if reloadPoolsForce() {
+		if !speedPersistStale(cand) {
+			return
+		}
+		if reloadPoolsAuto() {
 			logf("stale refresh: pools reloaded")
 		}
 	}()

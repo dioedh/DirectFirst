@@ -288,7 +288,12 @@ func directGate() {
 	lastActive := time.Now()
 	for range t.C {
 		expireFail()
-		doActive := time.Since(lastActive) >= gateActiveDelay(failCount())
+		// 两项都关掉时直接下一拍：失败集过期照旧做（纯本地），
+		// 但不发起任何探测，也不读连接表。
+		if !flowItem("stuck") && !flowItem("gate") {
+			continue
+		}
+		doActive := flowItem("gate") && time.Since(lastActive) >= gateActiveDelay(failCount())
 		if doActive {
 			lastActive = time.Now()
 		}
@@ -314,7 +319,12 @@ var lastGateLogAt time.Time
 
 func directGateOnce(withActive bool) {
 	t0 := time.Now()
-	stuck := stuckHosts()
+	// 卡死扫描与活跃补漏是两个独立开关：关掉哪一项，哪一项的候选集合就是空，
+	// 另一项照常工作。规则写入在函数末尾，与候选是否为空无关。
+	var stuck []string
+	if flowItem("stuck") {
+		stuck = stuckHosts()
+	}
 	cands := append([]string{}, stuck...)
 	if withActive {
 		cands = append(cands, activeHosts(gateActiveMax)...)
