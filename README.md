@@ -23,21 +23,7 @@
 
 ## 订阅源
 
-1. https://raw.githubusercontent.com/zhuhaiuk/free-nodes/main/clash_config.yaml
-2. https://raw.githubusercontent.com/haiwanai/free-nodes/main/sub.yaml
-3. https://raw.githubusercontent.com/Pawdroid/Free-servers/main/sub
-4. https://www.xrayvip.com/free.yaml
-5. https://raw.githubusercontent.com/free-nodes/v2rayfree/main/v{DATE}
-6. https://pastee.dev/r/giV1NHSV/0
-7. https://raw.githubusercontent.com/free-nodes/v2rayfree/main/sub
-8. https://sunmiao4458.github.io/free-proxy-airport/clash.yaml
-9. https://cdn.jsdelivr.net/gh/awesome-vpn/awesome-vpn@master/all
-10. https://raw.githubusercontent.com/free18/v2ray/refs/heads/main/c.yaml
-11. https://raw.githubusercontent.com/mahdibland/V2RayAggregator/master/Eternity.yml
-12. https://raw.githubusercontent.com/ermaozi/get_subscribe/main/subscribe/clash.yml
-13. https://raw.githubusercontent.com/chengaopan/AutoMergePublicNodes/master/list.yml
-14. https://raw.githubusercontent.com/snakem982/proxypool/main/source/clash-meta-2.yaml
-15. https://raw.githubusercontent.com/peasoft/NoMoreWalls/master/list.yml
+见 [订阅源.txt](订阅源.txt)。
 
 ## 安装与升级
 
