@@ -1,6 +1,0 @@
-id=autoegress
-name=DirectFirst
-version=v5.2.3
-versionCode=495
-author=Delete&
-description=DirectFirst 出口池：四站独立计分，首选 5 备选 10 自动顶线；UDP 独立出口，QUIC 有组才走、无组 REJECT 回落 TCP；分应用 TUN，勾选才代理；订阅粘贴识别，首页测速重拉。

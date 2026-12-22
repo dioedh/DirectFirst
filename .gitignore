@@ -1,20 +1,19 @@
-# 运行数据与本地临时文件
-*.zip
+# 构建中间产物（不进版本控制）
+app/build/
+bin/
+run/
+out/
+module/
+*.idsig
 *.log
-ui/aeui
-mod/bin/aeui
-mod/bin/mihomo
-mod/Country.mmdb
-mod/geoip.db
-mod/geosite.dat
-__pycache__/
-subcheck/
-subs/
 *.tmp
+*.bak
+*.orig
 
-# 模块运行数据（订阅/池/健康），绝不上传
+# 运行数据（订阅/池/健康/快照），绝不上传
 subs.json
 pools.json
 health.json
 store.json
-snap/
+nodes-current.yaml
+subcache/
